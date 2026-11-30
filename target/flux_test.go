@@ -18,6 +18,7 @@ const (
 	branch     = "main"
 	agentsName = "agents"
 	fluxNS     = "flux-system"
+	nameKey    = "name"
 )
 
 func fluxLabels(namespace, name string) map[string]any {
@@ -28,7 +29,7 @@ func fluxLabels(namespace, name string) map[string]any {
 }
 
 func object(apiVersion, kind, namespace, name string, labels map[string]any) *unstructured.Unstructured {
-	meta := map[string]any{"name": name}
+	meta := map[string]any{nameKey: name}
 	if namespace != "" {
 		meta["namespace"] = namespace
 	}
@@ -45,7 +46,7 @@ func kustomization(namespace, name, repo, path string, inventory []string) *unst
 	ks.Object["spec"] = map[string]any{
 		"path":      path,
 		"prune":     true,
-		"sourceRef": map[string]any{"kind": "GitRepository", "name": repo},
+		"sourceRef": map[string]any{"kind": "GitRepository", nameKey: repo},
 	}
 	if inventory != nil {
 		entries := []any{}
@@ -73,14 +74,18 @@ func client(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 
 // The cluster of every case: Kustomization flux-system/agents builds
 // ./agents from giantswarm/agents and lists ConfigMap team-a/listed and the
-// Namespace team-a; flux-system/other builds ./other from giantswarm/other.
+// Namespace team-a and ClusterRole team:reader; flux-system/remote lists the
+// same ConfigMap on another cluster; flux-system/other builds ./other from giantswarm/other.
 func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	remote := kustomization(fluxNS, "remote", agentsName, "./remote", []string{"team-a_listed__ConfigMap"})
+	remote.Object["spec"].(map[string]any)["kubeConfig"] = map[string]any{"secretRef": map[string]any{nameKey: "workload-kubeconfig"}}
 	objs := []runtime.Object{
-		kustomization(fluxNS, agentsName, agentsName, "./agents", []string{"team-a_listed__ConfigMap", "_team-a__Namespace"}),
+		kustomization(fluxNS, agentsName, agentsName, "./agents", []string{"team-a_listed__ConfigMap", "_team-a__Namespace", "_team__reader_rbac.authorization.k8s.io_ClusterRole"}),
 		gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{"branch": branch}),
 		kustomization("flux-system", "other", "other", "./other", []string{"other_x__ConfigMap"}),
 		gitRepository("flux-system", "other", "ssh://git@github.com/giantswarm/other.git", map[string]any{"branch": branch}),
 		kustomization("flux-system", "fresh", "agents", "./fresh", nil),
+		remote,
 		kustomization("flux-system", "pinned", "pinned", "./pinned", []string{"team-a_pinned__ConfigMap"}),
 		gitRepository("flux-system", "pinned", "https://github.com/giantswarm/pinned", map[string]any{"tag": "v1.0.0"}),
 	}
@@ -121,14 +126,29 @@ func TestFluxForObject(t *testing.T) {
 			wantErr: target.ErrNotApplied,
 		},
 		{
-			name:    "labels naming a Kustomization that does not exist are not applied",
+			name:    "labels naming a Kustomization that does not exist are unconfirmed",
 			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "gone")),
+			wantErr: target.ErrUnconfirmed,
+		},
+		{
+			name:    "a Kustomization with no recorded inventory leaves the labels unconfirmed",
+			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "fresh")),
+			wantErr: target.ErrUnconfirmed,
+		},
+		{
+			name:    "a Kustomization that applies to another cluster does not apply the object here",
+			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels(fluxNS, "remote")),
 			wantErr: target.ErrNotApplied,
 		},
 		{
-			name:    "a Kustomization with no recorded inventory vouches for nothing",
-			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "fresh")),
-			wantErr: target.ErrNotApplied,
+			name: "an RBAC name with a colon matches Flux's transcoded inventory id",
+			obj:  object("rbac.authorization.k8s.io/v1", "ClusterRole", "", "team:reader", fluxLabels(fluxNS, agentsName)),
+			want: agents,
+		},
+		{
+			name:    "an RBAC name that reads like a transcoded colon is unconfirmed",
+			obj:     object("rbac.authorization.k8s.io/v1", "ClusterRole", "", "team__reader", fluxLabels(fluxNS, agentsName)),
+			wantErr: target.ErrUnconfirmed,
 		},
 		{
 			name:    "a GitRepository that follows no branch cannot receive a commit",

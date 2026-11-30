@@ -35,9 +35,14 @@ var (
 // proof. An object counts as applied, and its labels as its target, only when
 // the Kustomization the labels name lists the object in its inventory
 // (status.inventory): forged labels yield ErrNotApplied, never another
-// target. So does a Kustomization that is gone or has recorded no inventory
-// yet. An object a HelmRelease renders has no file of its own and is not
-// applied from a file either.
+// target. A Kustomization that is gone or has recorded no inventory yet
+// cannot confirm the labels: ErrUnconfirmed, which is an ErrNotApplied. An
+// object a HelmRelease renders has no file of its own and is not applied from
+// a file either.
+//
+// The object must live on the cluster the client reads: an inventory names
+// no cluster, so a Kustomization that applies to another cluster
+// (spec.kubeConfig) does not apply the object, whatever its inventory lists.
 type Flux struct {
 	client dynamic.Interface
 }
@@ -67,14 +72,20 @@ func (f *Flux) resolve(ctx context.Context, obj *unstructured.Unstructured) (res
 	}
 	ks, err := f.client.Resource(KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", ErrNotApplied, what, namespace, name)
+		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", ErrUnconfirmed, what, namespace, name)
 	}
 	if err != nil {
 		return resolved{}, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
 	}
+	if secret, _, _ := unstructured.NestedString(ks.Object, "spec", "kubeConfig", "secretRef", "name"); secret != "" {
+		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, applies to another cluster (spec.kubeConfig)", ErrNotApplied, namespace, name, what)
+	}
 	entries, recorded, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	if !recorded {
-		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, has recorded no inventory", ErrNotApplied, namespace, name, what)
+		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, has recorded no inventory", ErrUnconfirmed, namespace, name, what)
+	}
+	if ambiguous(obj) {
+		return resolved{}, fmt.Errorf("%w: the name of %s contains %q, which Flux's inventory also uses for a colon in an RBAC name", ErrUnconfirmed, what, colonTranscoded)
 	}
 	if !lists(entries, obj) {
 		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", ErrNotApplied, namespace, name, what)
@@ -137,12 +148,42 @@ func (f *Flux) target(ctx context.Context, ks *unstructured.Unstructured) (resol
 	return resolved{Target: Target{Location: loc, Kustomization: k}, targetNamespace: targetNamespace}, nil
 }
 
+// rbacGroup is the API group of the kinds whose names Flux's inventory
+// transcodes: a colon in a Role, ClusterRole, RoleBinding or ClusterRoleBinding
+// name is written as colonTranscoded (fluxcd/cli-utils ObjMetadata.String).
+const (
+	rbacGroup       = "rbac.authorization.k8s.io"
+	colonTranscoded = "__"
+)
+
+// transcoded reports whether Flux's inventory transcodes obj's name.
+func transcoded(obj *unstructured.Unstructured) bool {
+	gvk := obj.GroupVersionKind()
+	switch gvk.Kind {
+	case "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding":
+		return gvk.Group == rbacGroup
+	}
+	return false
+}
+
+// ambiguous reports whether obj's inventory id would also be the id of
+// another object: an RBAC name with colonTranscoded in it reads the same as
+// the name with a colon there.
+func ambiguous(obj *unstructured.Unstructured) bool {
+	return transcoded(obj) && strings.Contains(obj.GetName(), colonTranscoded)
+}
+
 // lists reports whether the inventory entries name obj: an entry's id is
 // kustomize-controller's namespace_name_group_kind, the namespace empty for a
-// cluster-scoped object and the group empty for the core API.
+// cluster-scoped object, the group empty for the core API, and a colon in an
+// RBAC name transcoded.
 func lists(entries []any, obj *unstructured.Unstructured) bool {
 	gvk := obj.GroupVersionKind()
-	id := strings.Join([]string{obj.GetNamespace(), obj.GetName(), gvk.Group, gvk.Kind}, "_")
+	name := obj.GetName()
+	if transcoded(obj) {
+		name = strings.ReplaceAll(name, ":", colonTranscoded)
+	}
+	id := strings.Join([]string{obj.GetNamespace(), name, gvk.Group, gvk.Kind}, "_")
 	for _, e := range entries {
 		if entry, _ := e.(map[string]any); entry["id"] == id {
 			return true

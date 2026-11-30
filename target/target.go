@@ -11,6 +11,7 @@ package target
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -20,6 +21,13 @@ import (
 // ErrNotApplied is returned for an object, or a namespace, that no GitOps
 // tool applies from a file: it has no target. The message says why.
 var ErrNotApplied = errors.New("not GitOps-applied")
+
+// ErrUnconfirmed is returned when an object's labels name a GitOps object
+// that cannot confirm them: it is gone, it has recorded no inventory yet, or
+// the object's inventory id is ambiguous. It is an ErrNotApplied: there is no
+// target. A caller that refuses a live write on an object GitOps may still
+// apply can tell it apart with errors.Is.
+var ErrUnconfirmed = fmt.Errorf("%w: labels unconfirmed", ErrNotApplied)
 
 // ErrTargetNamespace is returned for a namespace whose applying Kustomization
 // sets spec.targetNamespace to another namespace: a new object in its
@@ -36,7 +44,8 @@ type Target struct {
 
 // Resolver returns the commit target of a live object or of a new object.
 type Resolver interface {
-	// ForObject returns the target of obj, an object read from the cluster:
+	// ForObject returns the target of obj, an object read from the cluster
+	// the resolver reads:
 	// where its file lives. ErrNotApplied when no GitOps tool applies obj
 	// from a file.
 	ForObject(ctx context.Context, obj *unstructured.Unstructured) (Target, error)
