@@ -330,11 +330,8 @@ func (b *builder) encrypt(cfg []byte, enc *sopsenc.Encryptor, encErr error, secr
 	for i, f := range secrets {
 		paths[i] = f.Path
 	}
-	switch {
-	case cfg == nil:
-		return &SecretError{Paths: paths, Reason: b.dir.Repository.String() + " has no " + SOPSConfigFile}
-	case encErr != nil:
-		return &SecretError{Paths: paths, Reason: fmt.Sprintf("its %s cannot be used (%v)", SOPSConfigFile, encErr)}
+	if err := b.usableConfig(cfg, encErr, paths); err != nil {
+		return err
 	}
 	out, err := enc.Encrypt(secrets, func(string) bool { return false })
 	if err != nil {
@@ -351,14 +348,23 @@ func (b *builder) encrypt(cfg []byte, enc *sopsenc.Encryptor, encErr error, secr
 	return nil
 }
 
+// usableConfig refuses secret files when the repository has no .sops.yaml or
+// one that cannot be used.
+func (b *builder) usableConfig(cfg []byte, encErr error, paths []string) error {
+	switch {
+	case cfg == nil:
+		return &SecretError{Paths: paths, Reason: b.dir.Repository.String() + " has no " + SOPSConfigFile}
+	case encErr != nil:
+		return &SecretError{Paths: paths, Reason: fmt.Sprintf("its %s cannot be used (%v)", SOPSConfigFile, encErr)}
+	}
+	return nil
+}
+
 // encrypted checks a ready-encrypted secret file against the repository's
 // .sops.yaml and the path, and lands it as given.
 func (b *builder) encrypted(cfg []byte, enc *sopsenc.Encryptor, encErr error, p string, content []byte) error {
-	switch {
-	case cfg == nil:
-		return &SecretError{Paths: []string{p}, Reason: b.dir.Repository.String() + " has no " + SOPSConfigFile}
-	case encErr != nil:
-		return &SecretError{Paths: []string{p}, Reason: fmt.Sprintf("its %s cannot be used (%v)", SOPSConfigFile, encErr)}
+	if err := b.usableConfig(cfg, encErr, []string{p}); err != nil {
+		return err
 	}
 	secret, err := sopsenc.InspectSecret(content)
 	if err != nil {
