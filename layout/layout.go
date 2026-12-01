@@ -162,7 +162,7 @@ func onlySecrets(content []byte) error {
 		if err != nil {
 			return fmt.Errorf("%w: not YAML", ErrNotSecret)
 		}
-		if doc.Kind != "Secret" || (doc.APIVersion != "" && doc.APIVersion != "v1") {
+		if doc.Kind != "Secret" || doc.APIVersion != "v1" {
 			return fmt.Errorf("%w: it holds a %s %s", ErrNotSecret, doc.APIVersion, doc.Kind)
 		}
 		documents++
