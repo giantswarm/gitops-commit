@@ -8,6 +8,14 @@
 
 The caller supplies the data as typed structs or decoded objects through `Flux.Add`. The package does not contact a cluster.
 
+### `target`: resolve the commit target of a live object
+
+A `Resolver` answers where a commit goes. `ForObject(ctx, obj)` returns the target of an object read from the cluster: where its file lives. `ForNamespace(ctx, namespace)` returns the target of a new object in a namespace: the directory that applies the Namespace. A `Target` holds the `provenance.Location` and the Flux Kustomization that applies it after the merge. The caller cannot name a repository: an explicit location is `provenance.Explicit`.
+
+`NewFlux(client)` is the only implementation. It reads with the Kubernetes dynamic client the caller passes in, normally the person's own, on the cluster Flux runs on; the module holds no Kubernetes credentials. It reads the object's `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels, gets that Kustomization and its GitRepository, and resolves them with `provenance`.
+
+Labels can be set by whoever may write an object. An object therefore counts as applied, and its labels as its target, only when the named Kustomization lists the object in `status.inventory`. Forged labels and an object a HelmRelease renders return `ErrNotApplied`, never another target. A Kustomization that is gone, one that has recorded no inventory yet, and an RBAC name with `__` in it (Flux's inventory writes a colon in an RBAC name as `__`, so the id is ambiguous) return `ErrUnconfirmed`, which is an `ErrNotApplied`: a caller that refuses a live write on an object Flux may still apply tells the two apart with `errors.Is`. The object must live on the cluster the client reads: an inventory names no cluster, so a Kustomization with `spec.kubeConfig` returns `ErrNotApplied`. `ForNamespace` applies the same rule to the Namespace object, and returns `ErrTargetNamespace` when the Kustomization sets `spec.targetNamespace` to another namespace. A Kustomization whose source is not a GitRepository on a branch returns the `provenance` error.
+
 ### `sopsenc`: encrypt and generate secrets
 
 The repository's `.sops.yaml` determines which files need encryption. A file matching a creation rule's `path_regex` is encrypted for that rule's age recipients, regardless of its name. For example, a rule can cover every file under `secrets/`. A file whose name contains `secret` or `credential` is refused if no rule covers it, so it cannot be written in plaintext.
