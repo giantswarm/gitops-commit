@@ -12,15 +12,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// encryptedFields is what EncryptSecret encrypts: Flux's kustomize-controller
-// needs apiVersion, kind and metadata in plaintext.
 const (
+	// encryptedFields is what EncryptSecret encrypts: Flux's
+	// kustomize-controller needs apiVersion, kind and metadata in plaintext.
 	encryptedFields = "^(data|stringData)$"
 	kindSecret      = "Secret"
 	apiVersionV1    = "v1"
 )
 
-// ErrInvalidSecret is returned for a Secret EncryptSecret cannot render.
+// ErrInvalidSecret is returned for a Secret EncryptSecret cannot render and
+// for a file InspectSecret cannot read as one named v1 Secret.
 var ErrInvalidSecret = errors.New("invalid Secret")
 
 // Secret is a v1 Secret to encrypt for given recipients.
