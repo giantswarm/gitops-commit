@@ -14,6 +14,16 @@ The repository's `.sops.yaml` determines which files need encryption. A file mat
 
 Only public recipient keys are needed. The module holds no private key and has no decryption code path; a test enforces this restriction. By default, secret files that already exist in the repository are left untouched. Callers can explicitly replace them through `layout.ReplaceSecrets`, described below.
 
+A v1 Secret that a creation rule leaves with a plaintext `data` or `stringData` value, for example through an `encrypted_regex` that does not cover `data`, is refused with `ErrNotEncrypted` instead of being written.
+
+#### Encrypting for given recipients
+
+A caller that holds a value but not the repository, such as a credential service, uses `EncryptSecret`. It renders an Opaque v1 Secret and encrypts its `data` for the age recipients it is given. `apiVersion`, `kind` and `metadata` stay plaintext, as Flux's kustomize-controller requires. The party that holds the repository gets those recipients with `Encryptor.Recipients(path)`.
+
+`InspectSecret` reads an encrypted Secret's name, namespace, keys and age recipients without decrypting it. It refuses any plaintext `data` or `stringData` value and any file without an age recipient (`ErrNotEncrypted`).
+
+Flux does not verify the SOPS MAC, so the plaintext metadata of an encrypted file is protected only by pull request review, like any other file in the repository.
+
 #### Generated values
 
 Values declared as `Generated` are created with `crypto/rand` at commit time. Each name is generated once, so files sharing a name receive the same value. The declaration specifies whether its placeholder receives the raw value or its base64 encoding. Use the encoded form when the consumer decodes the value, such as a Kubernetes Secret's `data` field or a chart that copies the value into `data` without encoding it.
@@ -41,6 +51,14 @@ layout.Build(ctx, r, dir, write, remove, layout.ReplaceSecrets(path))
 ```
 
 Each replacement path must be a secret file included in `write`. Its new value is encrypted for the repository's recipients under the same path, replacing the old content. Replacing an existing secret is always an `Update`, even on repeated runs, because SOPS produces new ciphertext each time. The old content is never decrypted for comparison.
+
+A file encrypted by another party, such as one collected from a credential service, is passed with `Encrypted(paths...)`:
+
+```go
+layout.Build(ctx, r, dir, write, remove, layout.Encrypted(path))
+```
+
+Each path must be a secret file included in `write`, named after its Secret (`ObjectFile`), and encrypted for exactly the recipients the repository's `.sops.yaml` names for that path. Otherwise `Build` returns `ErrEncryptedFile`, or `sopsenc.ErrNotEncrypted` for a plaintext value. The file lands unchanged and is never encrypted again. An existing file is left untouched unless `ReplaceSecrets` also names it.
 
 If a new or replacement secret file cannot be encrypted for the repository, `Build` returns a `SecretError`, including the missing creation rule when applicable.
 

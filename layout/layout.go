@@ -10,7 +10,9 @@
 // Build decides a write against the base branch — which files are added,
 // updated, removed or already there — encrypts new secret files for the
 // repository's .sops.yaml recipients and never re-encrypts one that exists,
-// unless the caller asks for it by path (ReplaceSecrets).
+// unless the caller asks for it by path (ReplaceSecrets). A secret file
+// another party encrypted lands as given once checked against the
+// repository's recipients for its path (Encrypted).
 // The plan's Change is what commit.Open lands as the person.
 package layout
 
@@ -127,7 +129,28 @@ func (e *SecretError) Error() string {
 type Option func(*options)
 
 type options struct {
-	replace map[string]bool
+	replace   map[string]bool
+	encrypted map[string]bool
+}
+
+// ErrEncryptedFile refuses a ready-encrypted file that does not fit its
+// path: its age recipients are not exactly those the repository's .sops.yaml
+// names for the path, or its Secret is not the one the path is named after.
+var ErrEncryptedFile = errors.New("encrypted file does not fit its path")
+
+// Encrypted makes Build take the named files as already encrypted, by a
+// party that held the value when the caller does not: each is one
+// SOPS-encrypted v1 Secret (sopsenc.InspectSecret) at a secret file named
+// after it (Directory.ObjectFile), encrypted for exactly the recipients of
+// the repository's .sops.yaml for its path. It lands byte for byte, never
+// re-encrypted. Like any secret file it is left as it is where the base
+// carries it, unless ReplaceSecrets names it too.
+func Encrypted(paths ...string) Option {
+	return func(o *options) {
+		for _, p := range paths {
+			o.encrypted[p] = true
+		}
+	}
 }
 
 // ReplaceSecrets makes Build replace the named secret files where the base
@@ -168,6 +191,11 @@ func Build(ctx context.Context, r commit.Reader, dir Directory, write map[string
 			return nil, fmt.Errorf("layout: %s is replaced but not written", p)
 		}
 	}
+	for p := range b.opts.encrypted {
+		if _, ok := write[p]; !ok {
+			return nil, fmt.Errorf("layout: %s is encrypted but not written", p)
+		}
+	}
 	emptied, err := b.directory(write, remove)
 	if err != nil {
 		return nil, err
@@ -188,7 +216,7 @@ func newBuilder(ctx context.Context, r commit.Reader, dir Directory, write map[s
 			return nil, fmt.Errorf("layout: %s is not an object file of %s", p, dir.Path())
 		}
 	}
-	return &builder{ctx: ctx, r: r, dir: dir, base: map[string][]byte{}, plan: &Plan{Directory: dir, changes: map[string][]byte{}}, opts: options{replace: map[string]bool{}}}, nil
+	return &builder{ctx: ctx, r: r, dir: dir, base: map[string][]byte{}, plan: &Plan{Directory: dir, changes: map[string][]byte{}}, opts: options{replace: map[string]bool{}, encrypted: map[string]bool{}}}, nil
 }
 
 type builder struct {
@@ -253,6 +281,9 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 		if b.opts.replace[p] && !isSecret(p) {
 			return fmt.Errorf("layout: %s is replaced but not a secret file", p)
 		}
+		if b.opts.encrypted[p] && !isSecret(p) {
+			return fmt.Errorf("layout: %s is encrypted but not a secret file", p)
+		}
 		old, err := b.read(p)
 		if err != nil {
 			return err
@@ -262,6 +293,10 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 			b.put(p, old, write[p])
 		case old != nil && !b.opts.replace[p]:
 			b.plan.Files = append(b.plan.Files, File{Path: p, Action: Unchanged})
+		case b.opts.encrypted[p]:
+			if err := b.encrypted(cfg, enc, encErr, p, write[p]); err != nil {
+				return err
+			}
 		default:
 			secrets = append(secrets, sopsenc.File{Path: p, Content: write[p]})
 		}
@@ -314,6 +349,49 @@ func (b *builder) encrypt(cfg []byte, enc *sopsenc.Encryptor, encErr error, secr
 		b.plan.Files = append(b.plan.Files, File{Path: f.Path, Action: action})
 	}
 	return nil
+}
+
+// encrypted checks a ready-encrypted secret file against the repository's
+// .sops.yaml and the path, and lands it as given.
+func (b *builder) encrypted(cfg []byte, enc *sopsenc.Encryptor, encErr error, p string, content []byte) error {
+	switch {
+	case cfg == nil:
+		return &SecretError{Paths: []string{p}, Reason: b.dir.Repository.String() + " has no " + SOPSConfigFile}
+	case encErr != nil:
+		return &SecretError{Paths: []string{p}, Reason: fmt.Sprintf("its %s cannot be used (%v)", SOPSConfigFile, encErr)}
+	}
+	secret, err := sopsenc.InspectSecret(content)
+	if err != nil {
+		return fmt.Errorf("layout: %s: %w", p, err)
+	}
+	if b.dir.ObjectFile("Secret", secret.Name) != p {
+		return fmt.Errorf("layout: %s holds Secret %s: %w", p, secret.Name, ErrEncryptedFile)
+	}
+	recipients, err := enc.Recipients(p)
+	if err != nil {
+		return &SecretError{Paths: []string{p}, Reason: fmt.Sprintf("its %s does not cover it (%v)", SOPSConfigFile, err)}
+	}
+	if !sameSet(secret.Recipients, recipients) {
+		return fmt.Errorf("layout: %s is not encrypted for the recipients %s names for it: %w", p, SOPSConfigFile, ErrEncryptedFile)
+	}
+	action := Add
+	if b.base[p] != nil {
+		action = Update
+	}
+	b.plan.changes[p] = content
+	b.plan.Files = append(b.plan.Files, File{Path: p, Action: action})
+	return nil
+}
+
+// sameSet reports whether a and b hold the same strings, ignoring order and
+// repetition.
+func sameSet(a, b []string) bool {
+	set := func(values []string) []string {
+		out := slices.Clone(values)
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(set(a), set(b))
 }
 
 // put records a written plain file against its base content.

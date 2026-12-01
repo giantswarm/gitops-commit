@@ -121,6 +121,9 @@ func (e *Encryptor) Encrypt(files []File, exists func(path string) bool) (map[st
 		if err != nil {
 			return nil, fmt.Errorf("encrypting %s: %w", f.Path, err)
 		}
+		if err := refuseClearSecrets(encrypted); err != nil {
+			return nil, fmt.Errorf("encrypting %s: %w", f.Path, err)
+		}
 		result[f.Path] = encrypted
 	}
 	return result, nil
