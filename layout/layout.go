@@ -21,10 +21,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"path"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/provenance"
@@ -137,6 +140,38 @@ type options struct {
 // path: its age recipients are not exactly those the repository's .sops.yaml
 // names for the path, or its Secret is not the one the path is named after.
 var ErrEncryptedFile = errors.New("encrypted file does not fit its path")
+
+// ErrNotSecret refuses a written file at a secret file's path that holds
+// anything but v1 Secrets: it would be encrypted, and since Build leaves an
+// existing secret file as it is, never updated again.
+var ErrNotSecret = errors.New("only v1 Secrets may be written to a secret file")
+
+// onlySecrets reports why content is not one or more v1 Secret documents.
+func onlySecrets(content []byte) error {
+	decoder := yaml.NewDecoder(bytes.NewReader(content))
+	documents := 0
+	for {
+		var doc struct {
+			APIVersion string `yaml:"apiVersion"`
+			Kind       string `yaml:"kind"`
+		}
+		err := decoder.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("%w: not YAML", ErrNotSecret)
+		}
+		if doc.Kind != "Secret" || (doc.APIVersion != "" && doc.APIVersion != "v1") {
+			return fmt.Errorf("%w: it holds a %s %s", ErrNotSecret, doc.APIVersion, doc.Kind)
+		}
+		documents++
+	}
+	if documents == 0 {
+		return fmt.Errorf("%w: it holds no object", ErrNotSecret)
+	}
+	return nil
+}
 
 // Encrypted makes Build take the named files as already encrypted, by a
 // party that held the value when the caller does not: each is one
@@ -283,6 +318,11 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 		}
 		if b.opts.encrypted[p] && !isSecret(p) {
 			return fmt.Errorf("layout: %s is encrypted but not a secret file", p)
+		}
+		if isSecret(p) && !b.opts.encrypted[p] {
+			if err := onlySecrets(write[p]); err != nil {
+				return fmt.Errorf("layout: %s is a secret file by its name or %s: %w", p, SOPSConfigFile, err)
+			}
 		}
 		old, err := b.read(p)
 		if err != nil {

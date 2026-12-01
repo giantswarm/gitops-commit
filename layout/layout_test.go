@@ -221,7 +221,7 @@ func TestBuildRemoveOneKeepsDirectory(t *testing.T) {
 
 func TestBuildSecretByDirectory(t *testing.T) {
 	p := "clusters/org-acme/model-manager/secrets/token.yaml"
-	plan, err := Build(context.Background(), seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t)}), dir(), map[string][]byte{p: []byte("stringData:\n  token: t0p\n")}, nil)
+	plan, err := Build(context.Background(), seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t)}), dir(), map[string][]byte{p: []byte("kind: Secret\nmetadata:\n  name: token\nstringData:\n  token: t0p\n")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,5 +406,25 @@ func TestBuildReplaceRefusesAPlainFile(t *testing.T) {
 	base := landed(t, sopsYAML(t))
 	if _, err := Build(context.Background(), seed(t, base), dir(), replacingWrite(), nil, ReplaceSecrets(plainFile)); err == nil {
 		t.Error("a replaced path that is not a secret file accepted")
+	}
+}
+
+func TestBuildRefusesAnotherObjectAtASecretPath(t *testing.T) {
+	// #nosec G101 -- A file path whose name holds "secret", not a credential.
+	externalSecret := "clusters/org-acme/model-manager/db-externalsecret.yaml"
+	for name, written := range map[string]map[string][]byte{
+		"a ConfigMap at a secret file":         {encFile: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: qwen\ndata:\n  a: b\n")},
+		"an object whose name makes it secret": {externalSecret: []byte("apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata:\n  name: db\nspec:\n  data: []\n")},
+		"a Secret beside another object":       {encFile: []byte("kind: Secret\nmetadata:\n  name: qwen\n---\nkind: ConfigMap\nmetadata:\n  name: qwen\n")},
+		"a Secret of another API version":      {encFile: []byte("apiVersion: v2\nkind: Secret\nmetadata:\n  name: qwen\n")},
+		"no object":                            {encFile: []byte("stringData:\n  token: t0p\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t), parentPath: []byte(parentKustomization)})
+			_, err := Build(context.Background(), fake, dir(), written, nil)
+			if !errors.Is(err, ErrNotSecret) {
+				t.Fatalf("err = %v, want ErrNotSecret", err)
+			}
+		})
 	}
 }

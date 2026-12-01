@@ -52,6 +52,8 @@ A `Directory` gives a writer its own directory, such as `cluster-manager` or `mo
 
 `Build` compares the proposed files with the base branch and produces a plan of added, updated, removed and unchanged files. Its `Change` can be passed to `commit.Open`. Repeating a write whose files are already on the base branch produces no changes, unless it explicitly replaces a secret file.
 
+A file at a secret path, by its name or a `.sops.yaml` `path_regex`, may hold only v1 Secrets; any other object there is refused with `ErrNotSecret`, since it would be encrypted and, left untouched afterwards, never updated again.
+
 New secret files are encrypted for the recipients in `.sops.yaml`. Existing secret files are left untouched unless the caller passes `ReplaceSecrets(paths...)` to `Build`:
 
 ```go
