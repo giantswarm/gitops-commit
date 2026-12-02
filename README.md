@@ -5,7 +5,7 @@ Go module that lands rendered files in GitOps repositories as the person: Flux p
 ## Packages
 
 - `provenance` — find the GitHub repository, branch and directory behind a Flux Kustomization.
-- `target` — find where a commit about a live object, or a new object in a namespace, goes, reading Flux objects with the caller's Kubernetes client.
+- `target` — find where a commit about a live object, or a new object in a namespace, goes, reading Flux objects with the caller's Kubernetes clients, also for an object on a cluster that Flux applies to through `spec.kubeConfig`.
 - `sopsenc` — encrypt secret files for the repository's SOPS recipients and generate secret values.
 - `layout` — organize files and plan changes to GitOps directories and workload clusters.
 - `commit` — create commits and pull requests, then merge approved changes using the caller's GitHub identity.
