@@ -1,11 +1,13 @@
 // Package target answers where a commit about a live object goes: the
 // repository, branch and directory its file lives in (an edit), or where a new
 // object in a namespace goes. A Resolver reads the GitOps objects on the
-// cluster with the client the caller passes in; it holds no credentials of its
-// own, and the caller cannot name a repository.
+// cluster with the clients the caller passes in; it holds no credentials of
+// its own, and the caller cannot name a repository.
 //
-// Flux is the only implementation. Another GitOps tool can be added as another
-// Resolver without a change in the callers.
+// Flux is the only implementation: NewFlux for objects on the cluster Flux
+// runs on, NewFluxRemote for objects on a cluster Flux applies to through a
+// Kustomization's spec.kubeConfig. Another GitOps tool can be added as
+// another Resolver without a change in the callers.
 package target
 
 import (
@@ -45,9 +47,8 @@ type Target struct {
 // Resolver returns the commit target of a live object or of a new object.
 type Resolver interface {
 	// ForObject returns the target of obj, an object read from the cluster
-	// the resolver reads:
-	// where its file lives. ErrNotApplied when no GitOps tool applies obj
-	// from a file.
+	// the resolver reads objects on: where its file lives. ErrNotApplied
+	// when no GitOps tool applies obj from a file.
 	ForObject(ctx context.Context, obj *unstructured.Unstructured) (Target, error)
 	// ForNamespace returns the target of a new object in namespace: the
 	// directory that applies the namespace. ErrNotApplied when no GitOps

@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/giantswarm/gitops-commit/provenance"
@@ -18,7 +19,14 @@ const (
 	branch     = "main"
 	agentsName = "agents"
 	fluxNS     = "flux-system"
+	kindKey    = "kind"
 	nameKey    = "name"
+	remoteName = "remote"
+	remoteOCI  = "remote-oci"
+	teamA      = "team-a"
+	// workloadKubeconfig is the kubeconfig Secret through which Flux applies
+	// to the workload cluster.
+	workloadKubeconfig = "workload-kubeconfig"
 )
 
 func fluxLabels(namespace, name string) map[string]any {
@@ -36,7 +44,7 @@ func object(apiVersion, kind, namespace, name string, labels map[string]any) *un
 	if labels != nil {
 		meta["labels"] = labels
 	}
-	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta}}
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, kindKey: kind, "metadata": meta}}
 }
 
 // kustomization is a Kustomization building ./path from the GitRepository
@@ -46,7 +54,7 @@ func kustomization(namespace, name, repo, path string, inventory []string) *unst
 	ks.Object["spec"] = map[string]any{
 		"path":      path,
 		"prune":     true,
-		"sourceRef": map[string]any{"kind": "GitRepository", nameKey: repo},
+		"sourceRef": map[string]any{kindKey: "GitRepository", nameKey: repo},
 	}
 	if inventory != nil {
 		entries := []any{}
@@ -56,6 +64,18 @@ func kustomization(namespace, name, repo, path string, inventory []string) *unst
 		ks.Object["status"] = map[string]any{"inventory": map[string]any{"entries": entries}}
 	}
 	return ks
+}
+
+// applyThrough makes the Kustomization ks apply to another cluster with
+// spec.kubeConfig set to kubeConfig.
+func applyThrough(ks *unstructured.Unstructured, kubeConfig map[string]any) *unstructured.Unstructured {
+	ks.Object["spec"].(map[string]any)["kubeConfig"] = kubeConfig
+	return ks
+}
+
+// secretRef is a spec.kubeConfig that names the kubeconfig Secret secret.
+func secretRef(secret string) map[string]any {
+	return map[string]any{"secretRef": map[string]any{nameKey: secret}}
 }
 
 func gitRepository(namespace, name, url string, ref map[string]any) *unstructured.Unstructured {
@@ -72,72 +92,127 @@ func client(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	}, objs...)
 }
 
-// The cluster of every case: Kustomization flux-system/agents builds
-// ./agents from giantswarm/agents and lists ConfigMap team-a/listed and the
-// Namespace team-a and ClusterRole team:reader; flux-system/remote lists the
-// same ConfigMap on another cluster; flux-system/other builds ./other from giantswarm/other.
+// The cluster Flux runs on, in every case: Kustomization flux-system/agents
+// builds ./agents from giantswarm/agents and lists ConfigMap team-a/listed and
+// the Namespace team-a and ClusterRole team:reader; flux-system/other builds
+// ./other from giantswarm/other.
+//
+// The Kustomizations that apply to another cluster: flux-system/remote builds
+// ./remote from giantswarm/agents through the Secret
+// flux-system/workload-kubeconfig and lists the same ConfigMap and Namespace
+// there; flux-system/remote-oci applies through that Secret from an
+// OCIRepository; flux-system/third through another Secret, tenant/remote
+// through a Secret of the same name in another namespace and
+// flux-system/identity through a ConfigMap, each listing the same ConfigMap.
 func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	remote := kustomization(fluxNS, "remote", agentsName, "./remote", []string{"team-a_listed__ConfigMap"})
-	remote.Object["spec"].(map[string]any)["kubeConfig"] = map[string]any{"secretRef": map[string]any{nameKey: "workload-kubeconfig"}}
+	listed := "team-a_listed__ConfigMap"
+	oci := applyThrough(kustomization(fluxNS, remoteOCI, "oci", "./oci", []string{"team-a_oci__ConfigMap"}), secretRef(workloadKubeconfig))
+	oci.Object["spec"].(map[string]any)["sourceRef"] = map[string]any{kindKey: "OCIRepository", nameKey: "oci"}
 	objs := []runtime.Object{
-		kustomization(fluxNS, agentsName, agentsName, "./agents", []string{"team-a_listed__ConfigMap", "_team-a__Namespace", "_team__reader_rbac.authorization.k8s.io_ClusterRole"}),
+		kustomization(fluxNS, agentsName, agentsName, "./agents", []string{listed, "_team-a__Namespace", "_team__reader_rbac.authorization.k8s.io_ClusterRole"}),
 		gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{"branch": branch}),
-		kustomization("flux-system", "other", "other", "./other", []string{"other_x__ConfigMap"}),
-		gitRepository("flux-system", "other", "ssh://git@github.com/giantswarm/other.git", map[string]any{"branch": branch}),
-		kustomization("flux-system", "fresh", "agents", "./fresh", nil),
-		remote,
-		kustomization("flux-system", "pinned", "pinned", "./pinned", []string{"team-a_pinned__ConfigMap"}),
-		gitRepository("flux-system", "pinned", "https://github.com/giantswarm/pinned", map[string]any{"tag": "v1.0.0"}),
+		kustomization(fluxNS, "other", "other", "./other", []string{"other_x__ConfigMap"}),
+		gitRepository(fluxNS, "other", "ssh://git@github.com/giantswarm/other.git", map[string]any{"branch": branch}),
+		kustomization(fluxNS, "fresh", agentsName, "./fresh", nil),
+		kustomization(fluxNS, "pinned", "pinned", "./pinned", []string{"team-a_pinned__ConfigMap"}),
+		gitRepository(fluxNS, "pinned", "https://github.com/giantswarm/pinned", map[string]any{"tag": "v1.0.0"}),
+		applyThrough(kustomization(fluxNS, remoteName, agentsName, "./remote", []string{listed, "_team-a__Namespace"}), secretRef(workloadKubeconfig)),
+		applyThrough(kustomization(fluxNS, "remote-fresh", agentsName, "./remote-fresh", nil), secretRef(workloadKubeconfig)),
+		oci,
+		applyThrough(kustomization(fluxNS, "third", agentsName, "./third", []string{listed}), secretRef("third-kubeconfig")),
+		applyThrough(kustomization("tenant", remoteName, agentsName, "./tenant", []string{listed}), secretRef(workloadKubeconfig)),
+		applyThrough(kustomization(fluxNS, "identity", agentsName, "./identity", []string{listed}), map[string]any{"configMapRef": map[string]any{nameKey: "workload-identity"}}),
 	}
 	return client(append(objs, extra...)...)
 }
 
+// workload is the cluster flux-system/remote applies to: it holds the
+// Namespace team-a, labelled as applied by that Kustomization, and no Flux
+// object, so a Kustomization or GitRepository read there is not found.
+func workload() *dynamicfake.FakeDynamicClient {
+	return client(object("v1", "Namespace", "", teamA, fluxLabels(fluxNS, remoteName)))
+}
+
+// resolver is NewFlux on c, or NewFluxRemote on c and the workload cluster
+// through kubeConfig when it is set.
+func resolver(c *dynamicfake.FakeDynamicClient, kubeConfig *types.NamespacedName) *target.Flux {
+	if kubeConfig == nil {
+		return target.NewFlux(c)
+	}
+	return target.NewFluxRemote(c, workload(), *kubeConfig)
+}
+
+// checkErr fails t unless err is want. An ErrNotApplied wanted must not be an
+// ErrUnconfirmed, which a caller reads as "Flux may still apply it".
+func checkErr(t *testing.T, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("err = %v, want %v", err, want)
+	}
+	if want == target.ErrNotApplied && errors.Is(err, target.ErrUnconfirmed) {
+		t.Fatalf("err = %v, want an ErrNotApplied that is no ErrUnconfirmed", err)
+	}
+}
+
 func TestFluxForObject(t *testing.T) {
 	agents := provenance.Location{Repository: provenance.Repository{Owner: "giantswarm", Name: agentsName}, Branch: branch, Directory: agentsName}
+	remote := provenance.Location{Repository: provenance.Repository{Owner: "giantswarm", Name: agentsName}, Branch: branch, Directory: remoteName}
+	workloadSecret := &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig}
 	for _, tc := range []struct {
-		name    string
-		obj     *unstructured.Unstructured
-		want    provenance.Location
-		wantErr error
+		name string
+		// kubeConfig, when set, makes the resolver NewFluxRemote for the
+		// cluster that Secret names.
+		kubeConfig *types.NamespacedName
+		obj        *unstructured.Unstructured
+		want       provenance.Location
+		// wantKustomization is the Kustomization of the target; agents
+		// when empty.
+		wantKustomization string
+		wantErr           error
 	}{
 		{
 			name: "an object its Kustomization lists has that Kustomization's target",
-			obj:  object("v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "agents")),
+			obj:  object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)),
 			want: agents,
 		},
 		{
 			name:    "labels naming a Kustomization that does not list the object are forged",
-			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "other")),
+			obj:     object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "other")),
 			wantErr: target.ErrNotApplied,
 		},
 		{
 			name:    "an object missing from its Kustomization's inventory is not applied",
-			obj:     object("v1", "ConfigMap", "team-a", "left", fluxLabels("flux-system", "agents")),
+			obj:     object("v1", "ConfigMap", teamA, "left", fluxLabels(fluxNS, agentsName)),
 			wantErr: target.ErrNotApplied,
 		},
 		{
 			name:    "the same name in another group is another object",
-			obj:     object("example.com/v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "agents")),
+			obj:     object("example.com/v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)),
 			wantErr: target.ErrNotApplied,
 		},
 		{
 			name:    "an object without Flux labels is not applied",
-			obj:     object("v1", "ConfigMap", "team-a", "listed", nil),
+			obj:     object("v1", "ConfigMap", teamA, "listed", nil),
 			wantErr: target.ErrNotApplied,
 		},
 		{
 			name:    "labels naming a Kustomization that does not exist are unconfirmed",
-			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "gone")),
+			obj:     object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")),
 			wantErr: target.ErrUnconfirmed,
 		},
 		{
 			name:    "a Kustomization with no recorded inventory leaves the labels unconfirmed",
-			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels("flux-system", "fresh")),
+			obj:     object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "fresh")),
 			wantErr: target.ErrUnconfirmed,
 		},
 		{
 			name:    "a Kustomization that applies to another cluster does not apply the object here",
-			obj:     object("v1", "ConfigMap", "team-a", "listed", fluxLabels(fluxNS, "remote")),
+			obj:     object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, remoteName)),
+			wantErr: target.ErrNotApplied,
+		},
+		{
+			name:    "a Kustomization that applies to another cluster through a ConfigMap does not apply the object here",
+			obj:     object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "identity")),
 			wantErr: target.ErrNotApplied,
 		},
 		{
@@ -152,51 +227,124 @@ func TestFluxForObject(t *testing.T) {
 		},
 		{
 			name:    "a GitRepository that follows no branch cannot receive a commit",
-			obj:     object("v1", "ConfigMap", "team-a", "pinned", fluxLabels("flux-system", "pinned")),
+			obj:     object("v1", "ConfigMap", teamA, "pinned", fluxLabels(fluxNS, "pinned")),
 			wantErr: provenance.ErrNoBranch,
+		},
+		{
+			name:              "on another cluster, an object the Kustomization applying through the Secret lists has its target",
+			kubeConfig:        workloadSecret,
+			obj:               object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, remoteName)),
+			want:              remote,
+			wantKustomization: remoteName,
+		},
+		{
+			name:       "on another cluster, labels naming a Kustomization through the Secret that does not list the object are forged",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, remoteOCI)),
+			wantErr:    target.ErrNotApplied,
+		},
+		{
+			name:       "on another cluster, an object missing from the inventory is not applied",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "left", fluxLabels(fluxNS, remoteName)),
+			wantErr:    target.ErrNotApplied,
+		},
+		{
+			name:       "on another cluster, a Kustomization that applies to its own cluster does not apply the object",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)),
+			wantErr:    target.ErrNotApplied,
+		},
+		{
+			name:       "on another cluster, a Kustomization that applies through another Secret does not apply the object",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "third")),
+			wantErr:    target.ErrNotApplied,
+		},
+		{
+			name:       "on another cluster, a Secret of the same name in another namespace is another Secret",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels("tenant", remoteName)),
+			wantErr:    target.ErrNotApplied,
+		},
+		{
+			name:       "a kubeconfig Secret without a name matches no Kustomization, not one without spec.kubeConfig",
+			kubeConfig: &types.NamespacedName{Namespace: fluxNS},
+			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)),
+			wantErr:    target.ErrNotApplied,
+		},
+		{
+			name:       "on another cluster, a Kustomization with no recorded inventory leaves the labels unconfirmed",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "remote-fresh")),
+			wantErr:    target.ErrUnconfirmed,
+		},
+		{
+			name:       "on another cluster, labels naming a Kustomization that does not exist are unconfirmed",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")),
+			wantErr:    target.ErrUnconfirmed,
+		},
+		{
+			name:       "on another cluster, a Kustomization that builds from a source other than git gives no target",
+			kubeConfig: workloadSecret,
+			obj:        object("v1", "ConfigMap", teamA, "oci", fluxLabels(fluxNS, remoteOCI)),
+			wantErr:    provenance.ErrNotGit,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := target.NewFlux(cluster()).ForObject(context.Background(), tc.obj)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tc.wantErr)
-			}
+			got, err := resolver(cluster(), tc.kubeConfig).ForObject(context.Background(), tc.obj)
+			checkErr(t, err, tc.wantErr)
 			if got.Location != tc.want {
 				t.Errorf("location = %+v, want %+v", got.Location, tc.want)
 			}
-			if tc.wantErr == nil && (got.Kustomization.Namespace != "flux-system" || got.Kustomization.Name != agentsName || !got.Kustomization.Prune) {
-				t.Errorf("kustomization = %+v, want flux-system/agents with prune", got.Kustomization)
+			wantKustomization := tc.wantKustomization
+			if wantKustomization == "" {
+				wantKustomization = agentsName
+			}
+			if tc.wantErr == nil && (got.Kustomization.Namespace != fluxNS || got.Kustomization.Name != wantKustomization || !got.Kustomization.Prune) {
+				t.Errorf("kustomization = %+v, want %s/%s with prune", got.Kustomization, fluxNS, wantKustomization)
 			}
 		})
 	}
 }
 
 func TestFluxForNamespace(t *testing.T) {
-	moved := kustomization("flux-system", "moved", "agents", "./moved", []string{"_team-c__Namespace"})
+	moved := kustomization(fluxNS, "moved", agentsName, "./moved", []string{"_team-c__Namespace"})
 	moved.Object["spec"].(map[string]any)["targetNamespace"] = "elsewhere"
+	// Namespace team-a also lives on the workload cluster (workload), where
+	// flux-system/remote applies it: a read of it on this cluster names
+	// flux-system/agents instead.
 	c := cluster(
-		object("v1", "Namespace", "", "team-a", fluxLabels("flux-system", "agents")),
-		object("v1", "Namespace", "", "team-b", fluxLabels("flux-system", "agents")),
-		object("v1", "Namespace", "", "team-c", fluxLabels("flux-system", "moved")),
+		object("v1", "Namespace", "", teamA, fluxLabels(fluxNS, agentsName)),
+		object("v1", "Namespace", "", "team-b", fluxLabels(fluxNS, agentsName)),
+		object("v1", "Namespace", "", "team-c", fluxLabels(fluxNS, "moved")),
 		object("v1", "Namespace", "", "live", nil),
 		moved,
 	)
 	for _, tc := range []struct {
-		name      string
-		namespace string
-		want      string
-		wantErr   error
+		name string
+		// kubeConfig, when set, makes the resolver NewFluxRemote for the
+		// cluster that Secret names.
+		kubeConfig *types.NamespacedName
+		namespace  string
+		want       string
+		wantErr    error
 	}{
-		{name: "a new object goes to the directory that applies its namespace", namespace: "team-a", want: agentsName},
+		{name: "a new object goes to the directory that applies its namespace", namespace: teamA, want: agentsName},
 		{name: "a namespace whose labels name a Kustomization that does not list it is not applied", namespace: "team-b", wantErr: target.ErrNotApplied},
 		{name: "a namespace without Flux labels is not applied", namespace: "live", wantErr: target.ErrNotApplied},
 		{name: "a Kustomization that moves objects to another namespace is refused", namespace: "team-c", wantErr: target.ErrTargetNamespace},
+		{
+			name:       "on another cluster, a new object goes to the directory that applies the namespace there",
+			kubeConfig: &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig},
+			namespace:  teamA,
+			want:       remoteName,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := target.NewFlux(c).ForNamespace(context.Background(), tc.namespace)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tc.wantErr)
-			}
+			got, err := resolver(c, tc.kubeConfig).ForNamespace(context.Background(), tc.namespace)
+			checkErr(t, err, tc.wantErr)
 			if got.Directory != tc.want {
 				t.Errorf("directory = %q, want %q", got.Directory, tc.want)
 			}
