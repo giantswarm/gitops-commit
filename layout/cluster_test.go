@@ -58,7 +58,7 @@ func cluster(t *testing.T, prune bool) Cluster {
 func clusterWrite() map[string][]byte {
 	return map[string][]byte{
 		clusterObj:    []byte("kind: HelmRelease\nmetadata:\n  name: wc1\n"),
-		clusterSecret: []byte("kind: Secret\nmetadata:\n  name: wc1\nstringData:\n  values: placeholder\n"),
+		clusterSecret: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: wc1\nstringData:\n  values: placeholder\n"),
 	}
 }
 
