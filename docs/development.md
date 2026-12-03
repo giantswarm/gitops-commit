@@ -140,6 +140,8 @@ Both calls take a branch name or a full commit SHA as the ref. With a branch nam
 
 `Open` takes a `Remote`, a `Request` containing the head branch, title and body, and one `Change` per location. For each repository it creates one branch, one commit containing all changes, and one pull request using the caller's title and body. A path with nil content is deleted.
 
+`Change.Added` names the paths the change adds, absent from the base when the files were composed; `layout.Plan.Change` fills it with every `Add`. Once the branch is cut, `Open` reads it at its head and refuses with `ErrFileExists` when it carries one of them with other content, so a file that landed on the base in between is never overwritten. The same content is an earlier run's commit on a reused branch and passes. This needs a remote that implements `Reader` and `HeadReader`, as the GitHub and test remotes do.
+
 An existing open pull request for the same branch is reused. If an earlier run left the branch behind its base, the base is merged into it using the caller's identity. The module never force-pushes. If the merge cannot be completed, `Open` returns `ErrStaleBranch` identifying the branch and its pull request. This ensures files prepared from the current base are committed to a branch that includes that base.
 
 #### Merge and manage pull requests

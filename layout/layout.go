@@ -111,9 +111,16 @@ type Plan struct {
 func (p *Plan) Changed() bool { return len(p.changes) > 0 }
 
 // Change is the plan as forge.Open takes it: the written files with their
-// content, the removed ones nil.
+// content, the removed ones nil, and the added ones in Added, so that a file
+// that landed on the base since Build read it is not overwritten.
 func (p *Plan) Change() forge.Change {
-	return forge.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes)}
+	var added []string
+	for _, f := range p.Files {
+		if f.Action == Add {
+			added = append(added, f.Path)
+		}
+	}
+	return forge.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes), Added: added}
 }
 
 // SecretError refuses secret files the repository cannot take encrypted:

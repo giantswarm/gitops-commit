@@ -11,9 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
-
 	"github.com/giantswarm/gitops-commit/provenance"
 )
 
@@ -367,4 +368,38 @@ func TestNoSecretValueInErrorsOrLogs(t *testing.T) {
 	if scanned < 4 {
 		t.Fatalf("scanned %d source files, want forge and its adapters", scanned)
 	}
+}
+
+func TestOpenRefusesAnAddedFileTheCutBranchCarries(t *testing.T) {
+	added := "a/new.yaml"
+	loc := location(t, repoA, mainBranch, "a")
+	change := forge.Change{Location: loc, Files: map[string][]byte{added: []byte("new")}, Added: []string{added}}
+	req := forge.Request{Branch: "agent-manager/create-new", Title: "Create new"}
+
+	f := forgetest.NewRemote()
+	f.AddBranch(repoA, mainBranch, map[string][]byte{added: []byte("landed meanwhile")})
+	_, err := forge.Open(t.Context(), f, req, []forge.Change{change})
+	require.ErrorIs(t, err, forge.ErrFileExists)
+	require.Empty(t, f.Commits(repoA, req.Branch))
+	require.Empty(t, f.PullRequests())
+
+	f = forgetest.NewRemote()
+	f.AddBranch(repoA, mainBranch, nil)
+	f.AddBranch(repoA, req.Branch, map[string][]byte{added: []byte("on the reused branch")})
+	_, err = forge.Open(t.Context(), f, req, []forge.Change{change})
+	require.ErrorIs(t, err, forge.ErrFileExists)
+
+	f = forgetest.NewRemote()
+	f.AddBranch(repoA, mainBranch, nil)
+	prs, err := forge.Open(t.Context(), f, req, []forge.Change{change})
+	require.NoError(t, err)
+	require.Len(t, prs, 1)
+	require.Equal(t, []byte("new"), f.Files(repoA, req.Branch)[added])
+
+	_, err = forge.Open(t.Context(), f, req, []forge.Change{change})
+	require.NoError(t, err, "the same content on the reused branch is the earlier run's own commit")
+
+	change.Added = []string{"a/elsewhere.yaml"}
+	_, err = forge.Open(t.Context(), f, req, []forge.Change{change})
+	require.ErrorIs(t, err, forge.ErrInvalidRequest)
 }

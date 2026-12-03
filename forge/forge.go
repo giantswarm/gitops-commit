@@ -31,6 +31,7 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,12 @@ type Repository = provenance.Repository
 type Change struct {
 	Location provenance.Location
 	Files    map[string][]byte
+	// Added are the paths of Files the change adds: absent from the base
+	// when the files were composed. Open refuses with ErrFileExists when the
+	// branch, once cut from its base, carries one with other content, so a
+	// file that landed on the base since is never overwritten. Open then needs a remote that
+	// implements Reader and HeadReader.
+	Added []string
 }
 
 // Request names one run: its head branch, its commit message and pull request
@@ -290,6 +297,9 @@ var (
 	// ErrFileNotFound: the branch or commit carries no file at the path, or
 	// the commit SHA a read or a list names is not in the repository.
 	ErrFileNotFound = errors.New("no such file")
+	// ErrFileExists: a path a change adds is already on the branch cut from
+	// its base.
+	ErrFileExists = errors.New("an added file is already in the repository")
 )
 
 // AuthError is ErrAuth with the status the remote answered and the operation
@@ -311,8 +321,11 @@ func (e *AuthError) Unwrap() error { return ErrAuth }
 // caller's title and body. A branch an earlier run left behind is brought up
 // to date with its base first, so files composed from the base's current
 // content never land on a head that lacks it (ErrStaleBranch when the base
-// does not merge in). Repositories are handled in name order; on an error the
-// pull requests opened so far are returned with it.
+// does not merge in). A path of Change.Added that the branch carries once
+// cut, with other content, refuses the repository's commit with
+// ErrFileExists. Repositories are
+// handled in name order; on an error the pull requests opened so far are
+// returned with it.
 func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]PullRequest, error) {
 	if req.Branch == "" || req.Title == "" {
 		return nil, ErrInvalidRequest
@@ -324,6 +337,9 @@ func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]
 	prs := make([]PullRequest, 0, len(groups))
 	for _, g := range groups {
 		if err := remote.CreateBranch(ctx, g.repo, req.Branch, g.base); err != nil {
+			return prs, err
+		}
+		if err := absent(ctx, remote, g.repo, req.Branch, g.added, g.files); err != nil {
 			return prs, err
 		}
 		if err := remote.Commit(ctx, g.repo, req.Branch, req.Title, g.files); err != nil {
@@ -372,6 +388,38 @@ type group struct {
 	repo  Repository
 	base  string
 	files map[string][]byte
+	added []string
+}
+
+// absent refuses with ErrFileExists when branch, read at one commit, carries
+// a path of added with other content than files gives it; the same content is
+// an earlier run's commit on a reused branch.
+func absent(ctx context.Context, remote Remote, repo Repository, branch string, added []string, files map[string][]byte) error {
+	if len(added) == 0 {
+		return nil
+	}
+	reader, ok := remote.(interface {
+		Reader
+		HeadReader
+	})
+	if !ok {
+		return errors.New("forge: the remote cannot read the branch to check the added files")
+	}
+	sha, err := reader.Head(ctx, repo, branch)
+	if err != nil {
+		return err
+	}
+	for _, p := range added {
+		content, err := reader.ReadFile(ctx, repo, sha, p)
+		switch {
+		case err == nil && bytes.Equal(content, files[p]):
+		case err == nil:
+			return fmt.Errorf("%w: %s %s on %s", ErrFileExists, repo, p, branch)
+		case !errors.Is(err, ErrFileNotFound):
+			return err
+		}
+	}
+	return nil
 }
 
 // groupByRepository folds the changes into one commit per repository, in
@@ -395,6 +443,12 @@ func groupByRepository(changes []Change) ([]group, error) {
 				return nil, fmt.Errorf("%w: %s %s", ErrDuplicatePath, g.repo, path)
 			}
 			g.files[path] = content
+		}
+		for _, path := range c.Added {
+			if c.Files[path] == nil {
+				return nil, fmt.Errorf("%w: %s %s is added but carries no content", ErrInvalidRequest, g.repo, path)
+			}
+			g.added = append(g.added, path)
 		}
 	}
 	groups := make([]group, 0, len(byRepo))
