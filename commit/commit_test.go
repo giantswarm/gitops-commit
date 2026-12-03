@@ -1,22 +1,25 @@
-package commit
+package commit_test
 
 import (
-	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
+	"io/fs"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/commit/committest"
 
 	"github.com/giantswarm/gitops-commit/provenance"
 )
 
 var (
-	repoA = Repository{Owner: "acme", Name: "management-clusters"}
-	repoB = Repository{Owner: "acme", Name: "shared-configs"}
+	repoA = commit.Repository{Owner: "acme", Name: "management-clusters"}
+	repoB = commit.Repository{Owner: "acme", Name: "shared-configs"}
 )
 
 const (
@@ -28,25 +31,26 @@ const (
 	refKey            = "ref"
 	generatedContent  = "gen-3f9a1c7e-not-for-logs"
 	actionID          = "action 0f6b2d; approved in the team review"
+	readme            = "README.md"
 )
 
-func fixture(t *testing.T) (*Fake, Request, []Change) {
+func fixture(t *testing.T) (*committest.Remote, commit.Request, []commit.Change) {
 	t.Helper()
-	f := NewFake()
+	f := committest.NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{readme: []byte("hello")})
 	f.AddBranch(repoB, mainBranch, nil)
 	locA1 := location(t, repoA, mainBranch, "management-clusters/example/dex")
 	locA2 := location(t, repoA, mainBranch, "management-clusters/example/portal")
 	locB := location(t, repoB, mainBranch, "")
-	changes := []Change{
+	changes := []commit.Change{
 		{Location: locA1, Files: map[string][]byte{path(t, locA1, "kustomization.yaml"): []byte("resources: [a]"), path(t, locA1, "secret.enc.yaml"): []byte(generatedContent)}},
 		{Location: locA2, Files: map[string][]byte{path(t, locA2, "values.yaml"): []byte("portal: on")}},
 		{Location: locB, Files: map[string][]byte{path(t, locB, "clients.yaml"): []byte("client: portal")}},
 	}
-	return f, Request{Branch: "capability/dex-0f6b2d", Title: "Enable Dex on example", Body: actionID}, changes
+	return f, commit.Request{Branch: "capability/dex-0f6b2d", Title: "Enable Dex on example", Body: actionID}, changes
 }
 
-func location(t *testing.T, repo Repository, branch, dir string) provenance.Location {
+func location(t *testing.T, repo commit.Repository, branch, dir string) provenance.Location {
 	t.Helper()
 	loc, err := provenance.Explicit(repo.String(), branch, dir)
 	if err != nil {
@@ -66,14 +70,14 @@ func path(t *testing.T, loc provenance.Location, name string) string {
 
 func TestOpenOneCommitPerRepositoryAndTheCallersBody(t *testing.T) {
 	f, req, changes := fixture(t)
-	prs, err := Open(context.Background(), f, req, changes)
+	prs, err := commit.Open(t.Context(), f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(prs) != 2 {
 		t.Fatalf("got %d pull requests, want one per repository", len(prs))
 	}
-	for _, repo := range []Repository{repoA, repoB} {
+	for _, repo := range []commit.Repository{repoA, repoB} {
 		commits := f.Commits(repo, req.Branch)
 		if len(commits) != 1 {
 			t.Errorf("%s: %d commits on %s, want one", repo, len(commits), req.Branch)
@@ -110,11 +114,11 @@ func TestOpenOneCommitPerRepositoryAndTheCallersBody(t *testing.T) {
 
 func TestOpenAgainReusesTheOpenPullRequest(t *testing.T) {
 	f, req, changes := fixture(t)
-	first, err := Open(context.Background(), f, req, changes)
+	first, err := commit.Open(t.Context(), f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Open(context.Background(), f, req, changes)
+	second, err := commit.Open(t.Context(), f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,19 +132,19 @@ func TestOpenAgainReusesTheOpenPullRequest(t *testing.T) {
 
 func TestOpenRefusesBadInput(t *testing.T) {
 	f, req, changes := fixture(t)
-	ctx := context.Background()
-	if _, err := Open(ctx, f, Request{Title: "x"}, changes); !errors.Is(err, ErrInvalidRequest) {
+	ctx := t.Context()
+	if _, err := commit.Open(ctx, f, commit.Request{Title: "x"}, changes); !errors.Is(err, commit.ErrInvalidRequest) {
 		t.Errorf("no branch: %v", err)
 	}
-	if _, err := Open(ctx, f, req, []Change{{Location: changes[0].Location}}); !errors.Is(err, ErrNoFiles) {
+	if _, err := commit.Open(ctx, f, req, []commit.Change{{Location: changes[0].Location}}); !errors.Is(err, commit.ErrNoFiles) {
 		t.Errorf("no files: %v", err)
 	}
 	other := changes[1]
 	other.Location.Branch = "release"
-	if _, err := Open(ctx, f, req, []Change{changes[0], other}); !errors.Is(err, ErrConflictingBase) {
+	if _, err := commit.Open(ctx, f, req, []commit.Change{changes[0], other}); !errors.Is(err, commit.ErrConflictingBase) {
 		t.Errorf("conflicting base: %v", err)
 	}
-	if _, err := Open(ctx, f, req, []Change{changes[0], changes[0]}); !errors.Is(err, ErrDuplicatePath) {
+	if _, err := commit.Open(ctx, f, req, []commit.Change{changes[0], changes[0]}); !errors.Is(err, commit.ErrDuplicatePath) {
 		t.Errorf("duplicate path: %v", err)
 	}
 	if len(f.PullRequests()) != 0 {
@@ -150,36 +154,36 @@ func TestOpenRefusesBadInput(t *testing.T) {
 
 func TestMergeRefusedBeforeApprovalAndBeforeGreen(t *testing.T) {
 	f, req, changes := fixture(t)
-	ctx := context.Background()
-	prs, err := Open(ctx, f, req, changes)
+	ctx := t.Context()
+	prs, err := commit.Open(ctx, f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pr := prs[0]
-	f.Fail[OpStatus] = errors.New("status must not be read before approval")
-	if err := Merge(ctx, f, pr, false); !errors.Is(err, ErrNotApproved) {
+	f.Fail[commit.OpStatus] = errors.New("status must not be read before approval")
+	if err := commit.Merge(ctx, f, pr, false); !errors.Is(err, commit.ErrNotApproved) {
 		t.Errorf("before approval: %v", err)
 	}
-	delete(f.Fail, OpStatus)
-	f.SetChecks(pr, ChecksPending)
-	if err := Merge(ctx, f, pr, true); !errors.Is(err, ErrChecksPending) {
+	delete(f.Fail, commit.OpStatus)
+	f.SetChecks(pr, commit.ChecksPending)
+	if err := commit.Merge(ctx, f, pr, true); !errors.Is(err, commit.ErrChecksPending) {
 		t.Errorf("checks pending: %v", err)
 	}
-	f.SetChecks(pr, ChecksFailure)
-	if err := Merge(ctx, f, pr, true); !errors.Is(err, ErrChecksFailed) {
+	f.SetChecks(pr, commit.ChecksFailure)
+	if err := commit.Merge(ctx, f, pr, true); !errors.Is(err, commit.ErrChecksFailed) {
 		t.Errorf("checks failed: %v", err)
 	}
 	if f.PullRequests()[0].Merged {
 		t.Fatal("merged although refused")
 	}
-	f.SetChecks(pr, ChecksSuccess)
-	if err := Merge(ctx, f, pr, true); err != nil {
+	f.SetChecks(pr, commit.ChecksSuccess)
+	if err := commit.Merge(ctx, f, pr, true); err != nil {
 		t.Fatalf("approved and green: %v", err)
 	}
 	if !f.PullRequests()[0].Merged {
 		t.Error("not merged although approved and green")
 	}
-	if err := Merge(ctx, f, pr, true); err != nil {
+	if err := commit.Merge(ctx, f, pr, true); err != nil {
 		t.Errorf("merging a merged pull request: %v", err)
 	}
 	if got := f.Files(repoA, mainBranch)["management-clusters/example/dex/kustomization.yaml"]; string(got) != "resources: [a]" {
@@ -189,15 +193,15 @@ func TestMergeRefusedBeforeApprovalAndBeforeGreen(t *testing.T) {
 
 func TestMergeRefusedWhenTheHeadMoved(t *testing.T) {
 	f, req, changes := fixture(t)
-	ctx := context.Background()
-	prs, err := Open(ctx, f, req, changes)
+	ctx := t.Context()
+	prs, err := commit.Open(ctx, f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Commit(ctx, repoA, req.Branch, "someone else", map[string][]byte{"x": []byte("y")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Merge(ctx, f, prs[0], true); !errors.Is(err, ErrHeadMoved) {
+	if err := commit.Merge(ctx, f, prs[0], true); !errors.Is(err, commit.ErrHeadMoved) {
 		t.Errorf("head moved: %v", err)
 	}
 	if f.PullRequests()[0].Merged {
@@ -207,25 +211,25 @@ func TestMergeRefusedWhenTheHeadMoved(t *testing.T) {
 
 func TestMergeWithoutChecksHasNothingToWaitFor(t *testing.T) {
 	f, req, changes := fixture(t)
-	ctx := context.Background()
-	prs, err := Open(ctx, f, req, changes)
+	ctx := t.Context()
+	prs, err := commit.Open(ctx, f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Merge(ctx, f, prs[1], true); err != nil {
+	if err := commit.Merge(ctx, f, prs[1], true); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestAuthErrorFromTheRemoteIsErrAuthWithStatus(t *testing.T) {
 	f, req, changes := fixture(t)
-	f.Fail[OpCommit] = &AuthError{Op: OpCommit, Status: 403}
-	prs, err := Open(context.Background(), f, req, changes)
-	if !errors.Is(err, ErrAuth) {
+	f.Fail[commit.OpCommit] = &commit.AuthError{Op: commit.OpCommit, Status: 403}
+	prs, err := commit.Open(t.Context(), f, req, changes)
+	if !errors.Is(err, commit.ErrAuth) {
 		t.Fatalf("want ErrAuth, got %v", err)
 	}
-	var auth *AuthError
-	if !errors.As(err, &auth) || auth.Status != 403 || auth.Op != OpCommit {
+	var auth *commit.AuthError
+	if !errors.As(err, &auth) || auth.Status != 403 || auth.Op != commit.OpCommit {
 		t.Errorf("auth error carries %+v", auth)
 	}
 	if len(prs) != 0 {
@@ -236,7 +240,7 @@ func TestAuthErrorFromTheRemoteIsErrAuthWithStatus(t *testing.T) {
 func TestOpenReturnsWhatLandedBeforeAnError(t *testing.T) {
 	f, req, changes := fixture(t)
 	changes[2].Location.Branch = "missing"
-	prs, err := Open(context.Background(), f, req, changes)
+	prs, err := commit.Open(t.Context(), f, req, changes)
 	if err == nil || len(prs) != 1 || prs[0].Repository != repoA {
 		t.Errorf("want repoA's pull request with the error, got %v / %v", prs, err)
 	}
@@ -248,8 +252,8 @@ func TestOpenReturnsWhatLandedBeforeAnError(t *testing.T) {
 // directory, in the pull request the first run opened.
 func TestOpenOntoAStaleBranchBringsItUpToDate(t *testing.T) {
 	f, req, changes := fixture(t)
-	ctx := context.Background()
-	first, err := Open(ctx, f, req, changes)
+	ctx := t.Context()
+	first, err := commit.Open(ctx, f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +265,7 @@ func TestOpenOntoAStaleBranchBringsItUpToDate(t *testing.T) {
 	mainHead := mainCommits[len(mainCommits)-1].SHA
 	dexKustomization := path(t, changes[0].Location, "kustomization.yaml")
 	changes[0].Files[dexKustomization] = []byte("resources: [a, ../later]")
-	second, err := Open(ctx, f, req, changes)
+	second, err := commit.Open(ctx, f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,17 +291,17 @@ func TestOpenOntoAStaleBranchBringsItUpToDate(t *testing.T) {
 // earlier run left it.
 func TestOpenOntoAStaleBranchRefusesAConflict(t *testing.T) {
 	f, req, changes := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	changes[0].Files[readme] = []byte("the branch's readme")
-	first, err := Open(ctx, f, req, changes)
+	first, err := commit.Open(ctx, f, req, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Commit(ctx, repoA, mainBranch, "someone else", map[string][]byte{readme: []byte("main's readme")}); err != nil {
 		t.Fatal(err)
 	}
-	prs, err := Open(ctx, f, req, changes)
-	if !errors.Is(err, ErrStaleBranch) {
+	prs, err := commit.Open(ctx, f, req, changes)
+	if !errors.Is(err, commit.ErrStaleBranch) {
 		t.Fatalf("want ErrStaleBranch, got %v", err)
 	}
 	if !strings.Contains(err.Error(), repoA.String()+"@"+req.Branch) || !strings.Contains(err.Error(), first[0].URL) {
@@ -315,41 +319,52 @@ func TestOpenOntoAStaleBranchRefusesAConflict(t *testing.T) {
 }
 
 // TestNoSecretValueInErrorsOrLogs: an error from any step names the operation,
-// never the content; and the package has no way to log at all.
+// never the content; and no package under commit has a way to log at all.
 func TestNoSecretValueInErrorsOrLogs(t *testing.T) {
 	f, req, changes := fixture(t)
-	for _, op := range []string{OpCreateBranch, OpCommit, OpOpenPullRequest} {
+	for _, op := range []string{commit.OpCreateBranch, commit.OpCommit, commit.OpOpenPullRequest} {
 		f.Fail = map[string]error{op: errors.New(op + " refused")}
-		_, err := Open(context.Background(), f, req, changes)
+		_, err := commit.Open(t.Context(), f, req, changes)
 		if err == nil || strings.Contains(err.Error(), generatedContent) {
 			t.Errorf("%s: error carries the secret value: %v", op, err)
 		}
 	}
 	forbidden := regexp.MustCompile(`^(Print|Println|Printf|Fprint|Fprintln|Fprintf|Stdout|Stderr)$`)
 	fset := token.NewFileSet()
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, e.Name(), nil, parser.SkipObjectResolution)
+	scanned := 0
+	err := filepath.WalkDir("..", func(name string, e fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
+		}
+		if e.IsDir() && name != ".." && name != "../commit" && !strings.HasPrefix(name, "../commit/") && name != "../internal" && name != "../internal/commitmodel" {
+			return filepath.SkipDir
+		}
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return err
+		}
+		scanned++
+		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
 		}
 		for _, imp := range file.Imports {
 			switch p := strings.Trim(imp.Path.Value, `"`); p {
 			case "log", "log/slog", "os", "io":
-				t.Errorf("%s imports %s: the package must not log", e.Name(), p)
+				t.Errorf("%s imports %s: the package must not log", name, p)
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok && forbidden.MatchString(id.Name) {
-				t.Errorf("%s: %s at %s", e.Name(), id.Name, fset.Position(id.Pos()))
+				t.Errorf("%s: %s at %s", name, id.Name, fset.Position(id.Pos()))
 			}
 			return true
 		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scanned < 4 {
+		t.Fatalf("scanned %d source files, want commit and its adapters", scanned)
 	}
 }
