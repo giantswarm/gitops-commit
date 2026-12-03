@@ -31,6 +31,22 @@ var ErrNotApplied = errors.New("not GitOps-applied")
 // apply can tell it apart with errors.Is.
 var ErrUnconfirmed = fmt.Errorf("%w: labels unconfirmed", ErrNotApplied)
 
+// ErrControllerGone is returned when an object's labels name a GitOps object
+// that does not exist. It is an ErrUnconfirmed: whatever applied the object is
+// gone, so nothing applies it from a file any more, which a caller that
+// refuses only what GitOps may still apply tells apart with errors.Is.
+var ErrControllerGone = fmt.Errorf("%w: the GitOps object is gone", ErrUnconfirmed)
+
+// ErrNotPruned is returned when an object's labels name a GitOps object that
+// no longer applies it and does not prune it: its file left Git, and the
+// object stays on the cluster. It is an ErrNotApplied.
+var ErrNotPruned = fmt.Errorf("%w: kept on the cluster", ErrNotApplied)
+
+// ErrRendered is returned for an object a release renders (a Flux
+// HelmRelease): its manifest is a chart's output, not a file of its own. It is
+// an ErrNotApplied.
+var ErrRendered = fmt.Errorf("%w: rendered by a release", ErrNotApplied)
+
 // ErrTargetNamespace is returned for a namespace whose applying Kustomization
 // sets spec.targetNamespace to another namespace: a new object in its
 // directory would land in that other namespace.

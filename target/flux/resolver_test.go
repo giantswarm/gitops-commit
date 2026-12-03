@@ -115,6 +115,7 @@ func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
 		kustomization(fluxNS, "other", "other", "./other", []string{"other_x__ConfigMap"}),
 		gitRepository(fluxNS, "other", "ssh://git@github.com/giantswarm/other.git", map[string]any{"branch": branch}),
 		kustomization(fluxNS, "fresh", agentsName, "./fresh", nil),
+		keeper(),
 		kustomization(fluxNS, "pinned", "pinned", "./pinned", []string{"team-a_pinned__ConfigMap"}),
 		gitRepository(fluxNS, "pinned", "https://github.com/giantswarm/pinned", map[string]any{"tag": "v1.0.0"}),
 		applyThrough(kustomization(fluxNS, remoteName, agentsName, "./remote", []string{listed, "_team-a__Namespace"}), secretRef(workloadKubeconfig)),
@@ -125,6 +126,14 @@ func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
 		applyThrough(kustomization(fluxNS, "identity", agentsName, "./identity", []string{listed}), map[string]any{"configMapRef": map[string]any{nameKey: "workload-identity"}}),
 	}
 	return client(append(objs, extra...)...)
+}
+
+// keeper is Kustomization flux-system/keeper, which does not prune and lists
+// nothing but ConfigMap team-a/kept.
+func keeper() *unstructured.Unstructured {
+	ks := kustomization(fluxNS, "keeper", agentsName, "./keeper", []string{"team-a_kept__ConfigMap"})
+	ks.Object["spec"].(map[string]any)["prune"] = false
+	return ks
 }
 
 // workload is the cluster flux-system/remote applies to: it holds the
@@ -150,8 +159,11 @@ func checkErr(t *testing.T, err, want error) {
 	if !errors.Is(err, want) {
 		t.Fatalf("err = %v, want %v", err, want)
 	}
-	if want == target.ErrNotApplied && errors.Is(err, target.ErrUnconfirmed) {
-		t.Fatalf("err = %v, want an ErrNotApplied that is no ErrUnconfirmed", err)
+	if want == target.ErrNotApplied && (errors.Is(err, target.ErrUnconfirmed) || errors.Is(err, target.ErrNotPruned) || errors.Is(err, target.ErrRendered)) {
+		t.Fatalf("err = %v, want an ErrNotApplied that is no ErrUnconfirmed, ErrNotPruned or ErrRendered", err)
+	}
+	if want == target.ErrUnconfirmed && errors.Is(err, target.ErrControllerGone) {
+		t.Fatalf("err = %v, want an ErrUnconfirmed that is no ErrControllerGone", err)
 	}
 }
 
@@ -197,9 +209,28 @@ func TestFluxForObject(t *testing.T) {
 			wantErr: target.ErrNotApplied,
 		},
 		{
-			name:    "labels naming a Kustomization that does not exist are unconfirmed",
+			name:    "labels naming a Kustomization that does not exist name a controller that is gone",
 			obj:     object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")),
-			wantErr: target.ErrUnconfirmed,
+			wantErr: target.ErrControllerGone,
+		},
+		{
+			name:    "an object a Kustomization that does not prune no longer lists is kept",
+			obj:     object("v1", "ConfigMap", teamA, "left", fluxLabels(fluxNS, "keeper")),
+			wantErr: target.ErrNotPruned,
+		},
+		{
+			name: "an object that opts out of pruning is kept when its Kustomization no longer lists it",
+			obj: func() *unstructured.Unstructured {
+				obj := object("v1", "ConfigMap", teamA, "left", fluxLabels(fluxNS, agentsName))
+				obj.SetAnnotations(map[string]string{"kustomize.toolkit.fluxcd.io/prune": "disabled"})
+				return obj
+			}(),
+			wantErr: target.ErrNotPruned,
+		},
+		{
+			name:    "an object a HelmRelease renders has no file of its own",
+			obj:     object("v1", "ConfigMap", teamA, "chart", map[string]any{flux.LabelHelmReleaseName: "web", flux.LabelHelmReleaseNamespace: teamA}),
+			wantErr: target.ErrRendered,
 		},
 		{
 			name:    "a Kustomization with no recorded inventory leaves the labels unconfirmed",
@@ -281,10 +312,10 @@ func TestFluxForObject(t *testing.T) {
 			wantErr:    target.ErrUnconfirmed,
 		},
 		{
-			name:       "on another cluster, labels naming a Kustomization that does not exist are unconfirmed",
+			name:       "on another cluster, labels naming a Kustomization that does not exist name a controller that is gone",
 			kubeConfig: workloadSecret,
 			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")),
-			wantErr:    target.ErrUnconfirmed,
+			wantErr:    target.ErrControllerGone,
 		},
 		{
 			name:       "on another cluster, a Kustomization that builds from a source other than git gives no target",
