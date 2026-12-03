@@ -17,6 +17,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/giantswarm/gitops-commit/internal/fluxobjects"
 	"github.com/giantswarm/gitops-commit/provenance"
 )
 
@@ -43,7 +44,7 @@ type Target struct {
 	// Controller is the GitOps object that applies the location.
 	Controller Controller
 	// Deprecated: use Controller.
-	Kustomization provenance.Kustomization
+	Kustomization fluxobjects.Kustomization
 }
 
 // Controller is the GitOps object that applies a location once a change is

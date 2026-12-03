@@ -203,6 +203,7 @@ func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (r
 		return resolved{}, err
 	}
 	targetNamespace, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
+	//nolint:staticcheck // Both controller views are populated for the compatibility API.
 	return resolved{Target: target.Target{Location: loc, Kustomization: k, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
 }
 

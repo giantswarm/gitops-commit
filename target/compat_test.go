@@ -10,22 +10,28 @@ import (
 	"github.com/giantswarm/gitops-commit/target"
 )
 
+const (
+	apiVersionKey = "apiVersion"
+	appsName      = "apps"
+)
+
+//nolint:staticcheck // The compatibility contract includes deprecated APIs.
 func TestReleasedResolverPopulatesBothControllerViews(t *testing.T) {
 	kustomization := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-		"metadata": map[string]any{"name": "apps", "namespace": "flux-system"},
-		"spec":     map[string]any{"prune": true, "path": "./apps", "sourceRef": map[string]any{"kind": "GitRepository", "name": "apps"}},
+		apiVersionKey: "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"name": appsName, "namespace": "flux-system"},
+		"spec":     map[string]any{"prune": true, "path": "./apps", "sourceRef": map[string]any{"kind": "GitRepository", "name": appsName}},
 		"status":   map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "team_settings__ConfigMap"}}}},
 	}}
 	repository := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
-		"metadata": map[string]any{"name": "apps", "namespace": "flux-system"},
+		apiVersionKey: "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
+		"metadata": map[string]any{"name": appsName, "namespace": "flux-system"},
 		"spec":     map[string]any{"url": "https://github.com/acme/fleet", "ref": map[string]any{"branch": "main"}},
 	}}
 	object := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
+		apiVersionKey: "v1", "kind": "ConfigMap",
 		"metadata": map[string]any{"name": "settings", "namespace": "team", "labels": map[string]any{
-			target.LabelName: "apps", target.LabelNamespace: "flux-system",
+			target.LabelName: appsName, target.LabelNamespace: "flux-system",
 		}},
 	}}
 	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), kustomization, repository)
@@ -33,7 +39,7 @@ func TestReleasedResolverPopulatesBothControllerViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.Kustomization.Name != "apps" || !resolved.Kustomization.Prune || !resolved.Controller.Prunes || resolved.Controller.Object.GetName() != "apps" {
+	if resolved.Kustomization.Name != appsName || !resolved.Kustomization.Prune || !resolved.Controller.Prunes || resolved.Controller.Object.GetName() != appsName {
 		t.Fatalf("inconsistent controller views: %+v", resolved)
 	}
 }

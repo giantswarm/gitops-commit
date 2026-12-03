@@ -44,7 +44,7 @@ func owner(prune bool) target.Target {
 		"decryption": map[string]any{"provider": "sops", "secretRef": map[string]any{"name": sopsKeysName}},
 	}
 	return target.Target{
-		Location:   provenance.Location{Repository: provenance.Repository{Owner: acme, Name: fleetName}, Branch: "main", Directory: "management-clusters/mc1"},
+		Location:   provenance.Location{Repository: provenance.Repository{Owner: acme, Name: fleetName}, Branch: mainBranch, Directory: "management-clusters/mc1"},
 		Controller: target.Controller{Object: ks, Prunes: prune},
 	}
 }
@@ -75,10 +75,11 @@ func clusterWrite() map[string][]byte {
 	}
 }
 
+//nolint:staticcheck // The compatibility contract includes deprecated APIs.
 func TestReleasedNewClusterSignature(t *testing.T) {
 	objects := provenance.Flux{
 		Kustomizations:  []provenance.Kustomization{{Name: ownerName, Namespace: fluxNamespace, SourceRef: provenance.SourceRef{Kind: provenance.KindGitRepository, Name: fleetName}, Path: "./management-clusters/mc1"}},
-		GitRepositories: []provenance.GitRepository{{Name: fleetName, Namespace: fluxNamespace, URL: "https://github.com/acme/fleet", Branch: "main"}},
+		GitRepositories: []provenance.GitRepository{{Name: fleetName, Namespace: fluxNamespace, URL: "https://github.com/acme/fleet", Branch: mainBranch}},
 	}
 	created, err := NewCluster(objects, fluxNamespace, ownerName, mc1, acme, wc1)
 	if err != nil || created.Owner.Name != ownerName || created.Name != wc1 {
