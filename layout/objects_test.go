@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/gitops-commit/manifest"
@@ -117,6 +118,32 @@ func TestObjectFilesRefusals(t *testing.T) {
 			if err == nil || test.want != nil && !errors.Is(err, test.want) {
 				t.Fatalf("ObjectFiles: %v, want %v", err, test.want)
 			}
+		})
+	}
+}
+
+func TestOwnFile(t *testing.T) {
+	obj := liveObject("ConfigMap", "settings")
+	const own = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: team\n"
+	for _, tc := range []struct {
+		name    string
+		content string
+		shared  bool
+	}{
+		{name: "the object alone", content: own},
+		{name: "the object with comments and an empty document", content: "# settings\n---\n" + own + "---\n"},
+		{name: "another object as well", content: own + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n", shared: true},
+		{name: "another object only", content: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n", shared: true},
+		{name: "a List holding the object", content: "apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: ConfigMap\n    metadata:\n      name: settings\n", shared: true},
+		{name: "nothing", content: "", shared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := OwnFile([]byte(tc.content), obj)
+			if tc.shared {
+				require.ErrorIs(t, err, ErrSharedFile)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

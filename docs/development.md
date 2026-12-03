@@ -74,6 +74,8 @@ Generated secrets appear only in encrypted output. The public half of a key pair
 
 `layout.ObjectFiles(directory, change, name)` returns writes for `change.Apply` and file removals for `change.Remove`, independently of `change.Prune`. The optional naming function preserves caller-specific filenames; nil uses the object's name. Duplicate paths and incomplete objects are refused. Returned Secret bytes remain plaintext in memory: pass these files through `layout.Build`, which performs SOPS encryption, before committing.
 
+`Directory.FileOf(obj, name)` is the path `ObjectFiles` gives one object. `OwnFile(content, obj)` returns `ErrSharedFile` unless an object's file holds one document and that document is the object (or may be, when its identity is encrypted or substituted): a writer that rewrites or removes the file then changes nothing but the object.
+
 The dry run and object rendering both use `manifest.Desired`, so both operate on the same normalized object.
 
 #### Deleting an object in two steps
