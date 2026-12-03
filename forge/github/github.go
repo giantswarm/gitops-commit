@@ -600,7 +600,7 @@ func (g *Remote) ListFiles(ctx context.Context, repo forge.Repository, ref, dir 
 	}
 	var out []string
 	for _, e := range tree.Entries {
-		if e.GetType() == blobType && strings.HasPrefix(e.GetPath(), dir+"/") {
+		if e.GetType() == blobType && (dir == "" || strings.HasPrefix(e.GetPath(), dir+"/")) {
 			out = append(out, e.GetPath())
 		}
 	}

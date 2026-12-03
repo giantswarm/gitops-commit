@@ -227,12 +227,13 @@ func (b *builder) clusterEntry(c Cluster, listed bool) error {
 
 // fluxKustomization renders the cluster's Flux Kustomization: it builds the
 // cluster's directory from the Organization's source with its service
-// account, interval, timeout and keys (spec.decryption), prunes, and substitutes
-// nothing — postBuild would rewrite ${…} in the caller's values.
+// account, interval, timeout and decryption configuration, prunes, and
+// substitutes nothing because postBuild would rewrite ${…} in the caller's values.
 func (c Cluster) fluxKustomization() ([]byte, error) {
-	type keys struct {
-		Provider  string            `yaml:"provider"`
-		SecretRef map[string]string `yaml:"secretRef,omitempty"`
+	type decryption struct {
+		Provider           string            `yaml:"provider"`
+		SecretRef          map[string]string `yaml:"secretRef,omitempty"`
+		ServiceAccountName string            `yaml:"serviceAccountName,omitempty"`
 	}
 	type sourceRef struct {
 		Kind      string `yaml:"kind"`
@@ -240,13 +241,13 @@ func (c Cluster) fluxKustomization() ([]byte, error) {
 		Namespace string `yaml:"namespace,omitempty"`
 	}
 	type spec struct {
-		Keys               *keys     `yaml:"decryption,omitempty"`
-		Interval           string    `yaml:"interval,omitempty"`
-		Path               string    `yaml:"path"`
-		Prune              bool      `yaml:"prune"`
-		ServiceAccountName string    `yaml:"serviceAccountName,omitempty"`
-		SourceRef          sourceRef `yaml:"sourceRef"`
-		Timeout            string    `yaml:"timeout,omitempty"`
+		Decryption         *decryption `yaml:"decryption,omitempty"`
+		Interval           string      `yaml:"interval,omitempty"`
+		Path               string      `yaml:"path"`
+		Prune              bool        `yaml:"prune"`
+		ServiceAccountName string      `yaml:"serviceAccountName,omitempty"`
+		SourceRef          sourceRef   `yaml:"sourceRef"`
+		Timeout            string      `yaml:"timeout,omitempty"`
 	}
 	type metadata struct {
 		Name      string `yaml:"name"`
@@ -261,10 +262,10 @@ func (c Cluster) fluxKustomization() ([]byte, error) {
 		SourceRef:          sourceRef{Kind: c.Owner.SourceRef.Kind, Name: c.Owner.SourceRef.Name, Namespace: c.Owner.SourceRef.Namespace},
 		Timeout:            c.Owner.Timeout,
 	}
-	if k := c.Owner.Keys; k != nil {
-		s.Keys = &keys{Provider: k.Provider}
-		if k.SecretRef != "" {
-			s.Keys.SecretRef = map[string]string{"name": k.SecretRef}
+	if configuration := c.Owner.Decryption; configuration != nil {
+		s.Decryption = &decryption{Provider: configuration.Provider, ServiceAccountName: configuration.ServiceAccountName}
+		if configuration.SecretRef != "" {
+			s.Decryption.SecretRef = map[string]string{"name": configuration.SecretRef}
 		}
 	}
 	var buf bytes.Buffer
