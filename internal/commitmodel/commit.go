@@ -256,6 +256,7 @@ const (
 	OpListFiles       = "list files"
 	OpHead            = "read branch head"
 	OpMergedFiles     = "list merged files"
+	OpReadRepository  = "read repository"
 )
 
 var (
@@ -404,4 +405,15 @@ func groupByRepository(changes []Change) ([]group, error) {
 		return strings.Compare(a.repo.String(), b.repo.String())
 	})
 	return groups, nil
+}
+
+// Write reports whether the operation is a recognized repository write.
+// Unknown operations return false, which does not establish read access.
+func (e *AuthError) Write() bool {
+	switch e.Op {
+	case OpCreateBranch, OpCommit, OpOpenPullRequest, OpMerge, OpApprove, OpEnableAutoMerge, OpClose, OpRevert:
+		return true
+	default:
+		return false
+	}
 }
