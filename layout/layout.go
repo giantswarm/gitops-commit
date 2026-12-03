@@ -13,7 +13,7 @@
 // unless the caller asks for it by path (ReplaceSecrets). A secret file
 // another party encrypted lands as given once checked against the
 // repository's recipients for its path (Encrypted).
-// The plan's Change is what commit.Open lands as the person.
+// The plan's Change is what commit.Open lands with the caller's identity.
 package layout
 
 import (

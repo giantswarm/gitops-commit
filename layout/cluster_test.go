@@ -7,8 +7,12 @@ import (
 	"maps"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target"
+	"github.com/giantswarm/gitops-commit/target/flux"
 )
 
 const (
@@ -29,26 +33,35 @@ const (
 	otherKust     = "# the org's clusters\napiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - other.yaml # kept\n"
 )
 
-// fleet is the Flux objects of a gitops-template repository: the
-// management cluster's Kustomization reconciles its organizations.
-func fleet(prune bool) provenance.Flux {
-	return provenance.Flux{
-		Kustomizations: []provenance.Kustomization{{
-			Name: ownerName, Namespace: fluxNamespace, Path: "./management-clusters/mc1",
-			SourceRef:          provenance.SourceRef{Kind: provenance.KindGitRepository, Name: fleetName},
-			ServiceAccountName: "automation", Interval: "1m", Timeout: "2m", Prune: prune,
-			Keys: &provenance.Keys{Provider: "sops", SecretRef: sopsKeysName},
-		}, {
-			Name: "from-oci", Namespace: fluxNamespace, Path: "./",
-			SourceRef: provenance.SourceRef{Kind: "OCIRepository", Name: "artifacts"},
-		}},
-		GitRepositories: []provenance.GitRepository{{Name: fleetName, Namespace: fluxNamespace, URL: "https://github.com/acme/fleet", Branch: "main"}},
+// owner is the target of the Organization in a gitops-template repository:
+// the management cluster's Kustomization reconciles its organizations.
+func owner(prune bool) target.Target {
+	ks := controllerObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization")
+	ks.Object["spec"] = map[string]any{
+		"path":               "./management-clusters/mc1",
+		"sourceRef":          map[string]any{"kind": flux.KindGitRepository, "name": fleetName},
+		"serviceAccountName": "automation", "interval": "1m", "timeout": "2m", "prune": prune,
+		"decryption": map[string]any{"provider": "sops", "secretRef": map[string]any{"name": sopsKeysName}},
 	}
+	return target.Target{
+		Location:   provenance.Location{Repository: provenance.Repository{Owner: acme, Name: fleetName}, Branch: mainBranch, Directory: "management-clusters/mc1"},
+		Controller: target.Controller{Object: ks, Prunes: prune},
+	}
+}
+
+// controllerObject is the Organization's controller object of kind.
+func controllerObject(apiVersion, kind string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion(apiVersion)
+	obj.SetKind(kind)
+	obj.SetNamespace(fluxNamespace)
+	obj.SetName(ownerName)
+	return obj
 }
 
 func cluster(t *testing.T, prune bool) Cluster {
 	t.Helper()
-	c, err := NewCluster(fleet(prune), fluxNamespace, ownerName, mc1, acme, wc1)
+	c, err := NewClusterForTarget(owner(prune), mc1, acme, wc1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +72,21 @@ func clusterWrite() map[string][]byte {
 	return map[string][]byte{
 		clusterObj:    []byte("kind: HelmRelease\nmetadata:\n  name: wc1\n"),
 		clusterSecret: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: wc1\nstringData:\n  values: placeholder\n"),
+	}
+}
+
+//nolint:staticcheck // The compatibility contract includes deprecated APIs.
+func TestReleasedNewClusterSignature(t *testing.T) {
+	objects := provenance.Flux{
+		Kustomizations:  []provenance.Kustomization{{Name: ownerName, Namespace: fluxNamespace, SourceRef: provenance.SourceRef{Kind: provenance.KindGitRepository, Name: fleetName}, Path: "./management-clusters/mc1"}},
+		GitRepositories: []provenance.GitRepository{{Name: fleetName, Namespace: fluxNamespace, URL: "https://github.com/acme/fleet", Branch: mainBranch}},
+	}
+	created, err := NewCluster(objects, fluxNamespace, ownerName, mc1, acme, wc1)
+	if err != nil || created.Owner.Name != ownerName || created.Name != wc1 {
+		t.Fatalf("NewCluster = %+v, %v", created, err)
+	}
+	if _, err := NewCluster(objects, fluxNamespace, "", mc1, acme, wc1); !errors.Is(err, ErrNotReconciled) {
+		t.Fatalf("NewCluster without owner = %v", err)
 	}
 }
 
@@ -185,25 +213,22 @@ func TestRemoveCluster(t *testing.T) {
 }
 
 func TestClusterRefusals(t *testing.T) {
-	noBranch := fleet(true)
-	noBranch.GitRepositories[0].Branch = ""
+	notFlux := owner(true)
+	notFlux.Controller.Object = controllerObject("argoproj.io/v1alpha1", "Application")
 	for _, tc := range []struct {
 		name                 string
-		flux                 provenance.Flux
-		owner                string
+		owner                target.Target
 		inst, org, clusterID string
 		want                 error
 	}{
-		{"organization without a Kustomization", fleet(true), "", mc1, acme, wc1, ErrNotReconciled},
-		{"Kustomization not from a GitRepository", fleet(true), "from-oci", mc1, acme, wc1, provenance.ErrNotGit},
-		{"GitRepository on no branch", noBranch, ownerName, mc1, acme, wc1, provenance.ErrNoBranch},
-		{"Kustomization not among the Flux objects", fleet(true), "missing", mc1, acme, wc1, provenance.ErrNotFound},
-		{"cluster name with a slash", fleet(true), ownerName, mc1, acme, "wc1/x", nil},
-		{"empty organization", fleet(true), ownerName, mc1, "", wc1, nil},
-		{"installation ..", fleet(true), ownerName, "..", acme, wc1, nil},
+		{"owner not applied by a Flux Kustomization", notFlux, mc1, acme, wc1, flux.ErrUnknownObject},
+		{"owner without a controller", target.Target{}, mc1, acme, wc1, flux.ErrUnknownObject},
+		{"cluster name with a slash", owner(true), mc1, acme, "wc1/x", nil},
+		{"empty organization", owner(true), mc1, "", wc1, nil},
+		{"installation ..", owner(true), "..", acme, wc1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewCluster(tc.flux, fluxNamespace, tc.owner, tc.inst, tc.org, tc.clusterID)
+			_, err := NewClusterForTarget(tc.owner, tc.inst, tc.org, tc.clusterID)
 			if err == nil || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("NewCluster error = %v, want %v", err, tc.want)
 			}
