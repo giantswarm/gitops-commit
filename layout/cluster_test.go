@@ -7,7 +7,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/provenance"
 )
 
@@ -240,11 +240,11 @@ func TestClusterRefusals(t *testing.T) {
 
 	t.Run("read errors are returned as they are", func(t *testing.T) {
 		fake := seed(t, withOrg)
-		fake.Fail[commit.OpListFiles] = &commit.AuthError{Op: commit.OpListFiles, Status: 401}
-		if _, err := BuildCluster(context.Background(), fake, cluster(t, true), clusterWrite()); !errors.Is(err, commit.ErrAuth) {
+		fake.Fail[forge.OpListFiles] = &forge.AuthError{Op: forge.OpListFiles, Status: 401}
+		if _, err := BuildCluster(context.Background(), fake, cluster(t, true), clusterWrite()); !errors.Is(err, forge.ErrAuth) {
 			t.Fatalf("BuildCluster error = %v, want ErrAuth", err)
 		}
-		if _, err := RemoveCluster(context.Background(), fake, cluster(t, true)); !errors.Is(err, commit.ErrAuth) {
+		if _, err := RemoveCluster(context.Background(), fake, cluster(t, true)); !errors.Is(err, forge.ErrAuth) {
 			t.Fatalf("RemoveCluster error = %v, want ErrAuth", err)
 		}
 	})

@@ -13,7 +13,7 @@
 // unless the caller asks for it by path (ReplaceSecrets). A secret file
 // another party encrypted lands as given once checked against the
 // repository's recipients for its path (Encrypted).
-// The plan's Change is what commit.Open lands as the person.
+// The plan's Change is what forge.Open lands as the person.
 package layout
 
 import (
@@ -29,7 +29,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 )
@@ -109,10 +109,10 @@ type Plan struct {
 // Changed reports whether the plan writes or removes anything.
 func (p *Plan) Changed() bool { return len(p.changes) > 0 }
 
-// Change is the plan as commit.Open takes it: the written files with their
+// Change is the plan as forge.Open takes it: the written files with their
 // content, the removed ones nil.
-func (p *Plan) Change() commit.Change {
-	return commit.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes)}
+func (p *Plan) Change() forge.Change {
+	return forge.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes)}
 }
 
 // SecretError refuses secret files the repository cannot take encrypted:
@@ -212,8 +212,8 @@ func ReplaceSecrets(paths ...string) Option {
 // kustomization.yaml, where there is one, lists the directory while it has
 // files. Both are edited on their
 // YAML nodes: comments and every other key stay. Read errors from r are
-// returned as they are (commit.AuthError included).
-func Build(ctx context.Context, r commit.Reader, dir Directory, write map[string][]byte, remove []string, opts ...Option) (*Plan, error) {
+// returned as they are (forge.AuthError included).
+func Build(ctx context.Context, r forge.Reader, dir Directory, write map[string][]byte, remove []string, opts ...Option) (*Plan, error) {
 	b, err := newBuilder(ctx, r, dir, write, remove)
 	if err != nil {
 		return nil, err
@@ -242,7 +242,7 @@ func Build(ctx context.Context, r commit.Reader, dir Directory, write map[string
 }
 
 // newBuilder checks dir and that every path is an object file inside it.
-func newBuilder(ctx context.Context, r commit.Reader, dir Directory, write map[string][]byte, remove []string) (*builder, error) {
+func newBuilder(ctx context.Context, r forge.Reader, dir Directory, write map[string][]byte, remove []string) (*builder, error) {
 	if err := dir.validate(); err != nil {
 		return nil, err
 	}
@@ -256,7 +256,7 @@ func newBuilder(ctx context.Context, r commit.Reader, dir Directory, write map[s
 
 type builder struct {
 	ctx  context.Context
-	r    commit.Reader
+	r    forge.Reader
 	dir  Directory
 	base map[string][]byte
 	plan *Plan
@@ -284,7 +284,7 @@ func (b *builder) read(p string) ([]byte, error) {
 		return raw, nil
 	}
 	raw, err := b.r.ReadFile(b.ctx, b.dir.Repository, b.dir.Branch, p)
-	if errors.Is(err, commit.ErrFileNotFound) {
+	if errors.Is(err, forge.ErrFileNotFound) {
 		raw, err = nil, nil
 	}
 	if err != nil {

@@ -8,7 +8,9 @@ Go module that lands rendered files in GitOps repositories as the person: Flux p
 - `target` — find where a commit about a live object, or a new object in a namespace, goes, reading Flux objects with the caller's Kubernetes clients, also for an object on a cluster that Flux applies to through `spec.kubeConfig`.
 - `sopsenc` — encrypt secret files for the repository's SOPS recipients and generate secret values.
 - `layout` — organize files and plan changes to GitOps directories and workload clusters.
-- `commit` — create commits and pull requests, then merge approved changes using the caller's GitHub identity.
+- `forge` — create commits and pull requests, then merge approved changes using the caller's identity, through a host-neutral `Remote`.
+- `forge/github` — the `Remote` for GitHub.
+- `forge/forgetest` — an in-process `Remote` for tests.
 
 See the [development guide](docs/development.md) for package details.
 
@@ -20,4 +22,4 @@ See the [development guide](docs/development.md) for package details.
 
 The caller supplies the GitHub token used for every operation. Commits, pull requests and merges use the identity associated with that token. The module does not store tokens or private keys, or manage a GitHub App.
 
-If GitHub rejects the token with a 401 or 403 response, the module returns `commit.ErrAuth` with the status code. The caller handles sign-in. The module never retries with a different identity.
+If GitHub rejects the token with a 401 or 403 response, the module returns `forge.ErrAuth` with the status code. The caller handles sign-in. The module never retries with a different identity.

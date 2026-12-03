@@ -13,7 +13,8 @@ import (
 	sopage "github.com/getsops/sops/v3/age"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 )
@@ -96,9 +97,9 @@ func decrypt(t *testing.T, ciphertext []byte, identity *age.X25519Identity) []by
 	return plain
 }
 
-func seed(t *testing.T, files map[string][]byte) *commit.Fake {
+func seed(t *testing.T, files map[string][]byte) *forgetest.Remote {
 	t.Helper()
-	f := commit.NewFake()
+	f := forgetest.NewRemote()
 	f.AddBranch(repo, "main", files)
 	return f
 }
@@ -259,9 +260,9 @@ func TestBuildRefusesPathsOutsideTheDirectory(t *testing.T) {
 
 func TestBuildReturnsTheRemotesRefusal(t *testing.T) {
 	fake := seed(t, nil)
-	fake.Fail[commit.OpReadFile] = &commit.AuthError{Op: commit.OpReadFile, Status: 403}
+	fake.Fail[forge.OpReadFile] = &forge.AuthError{Op: forge.OpReadFile, Status: 403}
 	_, err := Build(context.Background(), fake, dir(), write(), nil)
-	if !errors.Is(err, commit.ErrAuth) {
+	if !errors.Is(err, forge.ErrAuth) {
 		t.Fatalf("err = %v, want ErrAuth", err)
 	}
 }
@@ -343,7 +344,7 @@ func TestBuildReplaceSecretLandsTheNewEncryptedContent(t *testing.T) {
 		}
 	}
 	// The Fake lands the replacement like any other change.
-	prs, err := commit.Open(context.Background(), fake, commit.Request{Branch: "replace-qwen", Title: "Replace qwen's key"}, []commit.Change{plan.Change()})
+	prs, err := forge.Open(context.Background(), fake, forge.Request{Branch: "replace-qwen", Title: "Replace qwen's key"}, []forge.Change{plan.Change()})
 	if err != nil || len(prs) != 1 {
 		t.Fatalf("Open = %v, %v", prs, err)
 	}
