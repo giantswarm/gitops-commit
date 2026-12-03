@@ -1,11 +1,9 @@
 // Package layout is where a writer's files go in a GitOps repository and
 // what one write changes there: every writer (a manager, a CLI) owns one
 // directory under the directory a Flux Kustomization builds from, holding
-// one file per object and its own kustomization.yaml that lists them, and
-// the parent's kustomization.yaml, where there is one, lists the directory.
-// Flux then builds the directory whether the parent has a kustomization.yaml
-// (the entry is added there) or not (Flux generates one that includes every
-// directory with a kustomization.yaml).
+// one file per object and a Kustomize file that lists them. A parent
+// Kustomize file lists the writer's directory when present; otherwise Flux
+// generates one. All three Kustomize filenames are recognized.
 //
 // Build decides a write against the base branch — which files are added,
 // updated, removed or already there — encrypts new secret files for the
@@ -34,7 +32,7 @@ import (
 	"github.com/giantswarm/gitops-commit/sopsenc"
 )
 
-// KustomizationFile lists a directory's files for kustomize.
+// KustomizationFile is the default filename for newly created Kustomize files.
 const KustomizationFile = "kustomization.yaml"
 
 // SOPSConfigFile is the repository's encryption rules, read at its root.
@@ -207,9 +205,9 @@ func ReplaceSecrets(paths ...string) Option {
 // carry is no change); every path lies inside the directory. A plain file is
 // added, updated or unchanged; a new secret file is encrypted for the
 // recipients of the repository's .sops.yaml, one that exists is left as it
-// is unless ReplaceSecrets names it. The directory's kustomization.yaml
+// is unless ReplaceSecrets names it. The directory's kustomization file
 // lists every file it keeps and is removed with the last one; the parent's
-// kustomization.yaml, where there is one, lists the directory while it has
+// kustomization file, where there is one, lists the directory while it has
 // files. Both are edited on their
 // YAML nodes: comments and every other key stay. Read errors from r are
 // returned as they are (commit.AuthError included).
@@ -272,7 +270,7 @@ type builder struct {
 }
 
 // directory decides the object files and the directory's own
-// kustomization.yaml; emptied reports that it holds nothing after the write.
+// kustomization file; emptied reports that it holds nothing after the write.
 func (b *builder) directory(write map[string][]byte, remove []string) (emptied bool, err error) {
 	if err := b.objects(write, remove); err != nil {
 		return false, err
@@ -466,7 +464,7 @@ func (b *builder) put(p string, old, content []byte) {
 }
 
 // kustomization lists every file the directory keeps in its own
-// kustomization.yaml, or removes it with the last file; emptied reports
+// kustomization file, or removes it with the last file; emptied reports
 // that the directory holds nothing after the write.
 func (b *builder) kustomization() (emptied bool, err error) {
 	kpath := path.Join(b.dir.Path(), KustomizationFile)
@@ -507,7 +505,7 @@ func (b *builder) kustomization() (emptied bool, err error) {
 	return false, nil
 }
 
-// parent lists the directory in the parent's kustomization.yaml, where
+// parent lists the directory in the parent's kustomization file, where
 // there is one, while it has files, and takes the entry out with the last.
 func (b *builder) parent(emptied bool) error {
 	existing, err := b.kustomizationOf(b.dir.Directory)
