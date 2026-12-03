@@ -4,23 +4,39 @@
 
 ### `provenance`: resolve GitOps locations
 
-`Flux.Resolve(namespace, name)` follows a Flux Kustomization to its GitRepository and returns the GitHub repository, branch and directory (`spec.path`). `Flux.FindKustomization` returns the Kustomization itself, including its service account, interval, timeout, prune setting and keys. Use `Explicit(repository, branch, directory)` when the caller already knows the location.
-
-The caller supplies the data as typed structs or decoded objects through `Flux.Add`. The package does not contact a cluster.
+`Location` is a directory on a branch of a `Repository`. `ParseRepositoryURL` reads a GitHub repository from a Git URL; `Explicit(repository, branch, directory)` builds a location the caller names, refusing a directory that leaves the repository. Each GitOps tool's resolver builds its locations with these. The package does not contact a cluster.
 
 ### `target`: resolve the commit target of a live object
 
-A `Resolver` answers where a commit goes. `ForObject(ctx, obj)` returns the target of an object read from the cluster: where its file lives. `ForNamespace(ctx, namespace)` returns the target of a new object in a namespace: the directory that applies the Namespace. A `Target` holds the `provenance.Location` and the Flux Kustomization that applies it after the merge. The caller cannot name a repository: an explicit location is `provenance.Explicit`.
+A `Resolver` answers where a commit goes. `ForObject(ctx, obj)` returns the target of an object read from the cluster: where its file lives. `ForNamespace(ctx, namespace)` returns the target of a new object in a namespace: the directory that applies the Namespace. A `Target` holds the `provenance.Location` and its `Controller`: the GitOps object that applies the location after the merge, as the resolver read it, and whether it prunes what leaves the location (a change prunes nothing through a controller that does not). The caller cannot name a repository: an explicit location is `provenance.Explicit`.
 
-Flux is the only implementation. `NewFlux(client)` reads with the Kubernetes dynamic client the caller passes in, normally the person's own, on the cluster Flux runs on; the module holds no Kubernetes credentials. It reads the object's `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels, gets that Kustomization and its GitRepository, and resolves them with `provenance`.
+`target` holds no GitOps tool's code: each tool's resolver lives in its own package. Flux, in `target/flux`, is the only one.
+
+### `target/flux`: resolve Flux targets
+
+`flux.NewResolver(client)` reads with the Kubernetes dynamic client the caller passes in, normally authenticated as the manager's ServiceAccount, on the cluster Flux runs on; the module holds no Kubernetes credentials. These are provenance reads, separate from the caller's write authorization. It reads the object's `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels, gets that Kustomization and its GitRepository, and resolves them with `provenance`.
 
 Labels can be set by whoever may write an object. An object therefore counts as applied, and its labels as its target, only when the named Kustomization lists the object in `status.inventory`. Forged labels and an object a HelmRelease renders return `ErrNotApplied`, never another target. A Kustomization that is gone, one that has recorded no inventory yet, and an RBAC name with `__` in it (Flux's inventory writes a colon in an RBAC name as `__`, so the id is ambiguous) return `ErrUnconfirmed`, which is an `ErrNotApplied`: a caller that refuses a live write on an object Flux may still apply tells the two apart with `errors.Is`. The object must live on the cluster the client reads: an inventory names no cluster, so a Kustomization with `spec.kubeConfig` (a `secretRef` or a `configMapRef`) returns `ErrNotApplied`. `ForNamespace` applies the same rule to the Namespace object, and returns `ErrTargetNamespace` when the Kustomization sets `spec.targetNamespace` to another namespace. A Kustomization whose source is not a GitRepository on a branch returns the `provenance` error.
 
+`flux.KustomizationOf(t.Controller)` returns the Kustomization's fields: source, path, service account, interval, timeout, prune and decryption keys. `flux.Objects` holds Flux objects a caller read itself: `Add` records decoded objects, `Resolve(namespace, name)` follows a Kustomization to its GitRepository, and `FindKustomization` returns one. `LabelName`, `LabelNamespace`, `KustomizationGVR` and `GitRepositoryGVR` are exported for callers that read Flux objects themselves.
+
 #### Objects on another cluster
 
-`NewFluxRemote(kustomizations, objects, kubeConfig)` resolves objects on another cluster, which Flux, running on the cluster `kustomizations` reads, applies to through a Kustomization's `spec.kubeConfig`. It reads the Kustomization and its GitRepository with `kustomizations`, and the Namespace of `ForNamespace` with `objects`, the caller's client of the objects' cluster. `kubeConfig` names that cluster as the Kustomizations name it: the kubeconfig Secret, by namespace and name.
+`flux.NewRemoteResolver(kustomizations, objects, kubeConfig)` resolves objects on another cluster, which Flux, running on the cluster `kustomizations` reads, applies to through a Kustomization's `spec.kubeConfig`. It reads the Kustomization and its GitRepository with `kustomizations`, and the Namespace of `ForNamespace` with `objects`, the caller's client of the objects' cluster. `kubeConfig` names that cluster as the Kustomizations name it: the kubeconfig Secret, by namespace and name.
 
-An inventory names no cluster. A Kustomization that applies to a third cluster can list an object of the same namespace, name and kind there, so it cannot confirm the labels. A Kustomization therefore counts only when it lives in the Secret's namespace and its `spec.kubeConfig.secretRef.name` is the Secret's name. A Kustomization without `spec.kubeConfig`, or one that names another Secret or a ConfigMap (`spec.kubeConfig.configMapRef`), returns `ErrNotApplied`. The key in the Secret (`secretRef.key`) is not compared. The other rules are those of `NewFlux`: the inventory, `ErrUnconfirmed`, `ErrTargetNamespace` and the `provenance` errors.
+An inventory names no cluster. A Kustomization that applies to a third cluster can list an object of the same namespace, name and kind there, so it cannot confirm the labels. A Kustomization therefore counts only when it lives in the Secret's namespace and its `spec.kubeConfig.secretRef.name` is the Secret's name. A Kustomization without `spec.kubeConfig`, or one that names another Secret or a ConfigMap (`spec.kubeConfig.configMapRef`), returns `ErrNotApplied`. The key in the Secret (`secretRef.key`) is not compared. The other rules are those of `flux.NewResolver`: the inventory, `ErrUnconfirmed`, `ErrTargetNamespace` and the `provenance` errors.
+
+### `manifest`: a change as objects
+
+`manifest.Change{Apply, Remove, Prune}` holds a GitOps change as Kubernetes objects: what is written to and removed from Git. Set `Prune` from the resolved controller policy: removals delete live objects only when it is true. The same `Change` is checked with `dryrun` before it goes to Git.
+
+### `dryrun`: ask the cluster before committing
+
+`dryrun.Check(ctx, client, mapper, fieldManager, change)` asks the cluster whether it would accept a change from the caller's identity. `client` is the caller's dynamic client and `mapper` an upstream RESTMapper (`restmapper.NewDeferredDiscoveryRESTMapper` or controller-runtime's). Every object of `Apply` is server-side applied, every object of `Remove` deleted when `Prune` is true, both with `DryRunAll`, so RBAC and admission policies decide as for a real write and nothing is persisted. Applied objects are sent without `metadata.managedFields` and `metadata.resourceVersion`, as a file in Git carries neither.
+
+`Check` returns nil when every object is accepted, and an error wrapping `ErrRefused` that names each refused object otherwise; `apierrors.IsForbidden` or `IsInvalid` holds for the first refusal. A pruned object that is already gone passes. A missing namespace is an error, even if a Namespace is included in the change: dry runs persist nothing, and Kubernetes cannot complete admission for objects in that namespace. Create the namespace before checking its objects. A namespaced object without a namespace, a kind the mapper does not know and a failed request are errors without `ErrRefused`; these errors retain any object refusals collected alongside them. The package reads no Flux or Argo CD object. Each request is checked independently against current cluster state, not as a transaction or a guarantee of later reconciliation. The manager must supply a client authenticated for the person, with credentials issued for the Kubernetes API; this library does not validate or exchange MCP bearer tokens.
+
+`make test-envtest` runs the package against a real kube-apiserver with RBAC and a ValidatingAdmissionPolicy; the tests skip without `KUBEBUILDER_ASSETS` and with `-short`. CI runs the target in `.github/workflows/envtest.yaml`.
 
 ### `sopsenc`: encrypt and generate secrets
 
@@ -88,7 +104,7 @@ Removing the last object removes the writer's kustomization and its parent resou
 
 #### Workload clusters
 
-`NewCluster` creates a `Cluster` from the Flux Kustomization that reconciles its Organization. `BuildCluster` follows the gitops-template layout:
+`NewClusterForTarget(owner, installation, organization, name)` creates a `Cluster` under `owner`, the target of the Organization object as `flux.Resolver.ForObject` resolves it, so the Organization counts only when its Kustomization lists it in its inventory. A target whose controller is not a Flux Kustomization is refused with `flux.ErrUnknownObject`. `BuildCluster` follows the gitops-template layout:
 
 - Cluster objects and their `kustomization.yaml` go in `organizations/<org>/workload-clusters/<cluster>/`.
 - A sibling `<cluster>.yaml` defines the Flux Kustomization `<installation>-clusters-<cluster>`.
@@ -100,17 +116,17 @@ The cluster's Flux Kustomization inherits the Organization's source, service acc
 
 A writer adding objects later, such as node pools, uses its own `Directory` under the cluster directory.
 
-### `commit`: write and merge changes
+### `commit`: write and merge changes on the Git host
 
 #### Connect to GitHub
 
-Create a `Remote` with `NewGitHub` using the caller's token, or with `NewGitHubWithClient` using an HTTP client that already carries the intended identity. The latter supports transports such as a GitHub App installation transport or a rotated token file.
+`commit` holds what every Git host shares: the `Remote` interface, `Open`, `Merge`, the pull request types and the errors. Each host's `Remote` lives in its own package. GitHub, in `commit/github`, is the only one: create it with `github.New` using the caller's token, or with `github.NewWithClient` using an HTTP client that already carries the intended identity, such as a GitHub App installation transport or a rotated token file. `github.WithBaseURL` points it at a GitHub Enterprise Server.
 
-`ReadFile`, available through the `Reader` interface on `GitHub` and `Fake`, reads a file at a branch's head or at a commit. Callers use it to read files such as `kustomization.yaml` and `.sops.yaml`. A missing file returns `ErrFileNotFound`. `ListFiles`, available through the `Lister` interface, lists every file under a directory for operations such as removing a whole directory.
+`ReadFile`, available through the `Reader` interface on the GitHub and test remotes, reads a file at a branch's head or at a commit. Callers use it to read files such as `kustomization.yaml` and `.sops.yaml`. A missing file returns `ErrFileNotFound`. `ListFiles`, available through the `Lister` interface, lists every file under a directory for operations such as removing a whole directory.
 
-Both calls take a branch name or a full commit SHA as the ref. With a branch name, each call reads the head of the branch at the time of the call. A list and the reads after it can therefore see two revisions when a commit lands between them. To read one consistent revision, call `Head`, available through the `HeadReader` interface on `GitHub` and `Fake`, one time, and give the SHA it returns to every `ListFiles` and `ReadFile` call. A commit SHA that the repository does not have returns `ErrFileNotFound` from both calls.
+Both calls take a branch name or a full commit SHA as the ref. With a branch name, each call reads the head of the branch at the time of the call. A list and the reads after it can therefore see two revisions when a commit lands between them. To read one consistent revision, call `Head`, available through the `HeadReader` interface on the GitHub and test remotes, one time, and give the SHA it returns to every `ListFiles` and `ReadFile` call. A commit SHA that the repository does not have returns `ErrFileNotFound` from both calls.
 
-`MergedFiles`, available through the `MergedFilesLister` interface on `GitHub` and `Fake`, lists the files a merged pull request added, modified, removed or renamed, with the previous path of a renamed file. A caller uses it to confirm that a specific merge removed a file, not only that the file is gone from the base. `Removes` reports whether a listing removes a path, either by deleting it or by renaming it. `Fake` reports a moved file as a rename only when its content did not change. A pull request that is not merged returns `ErrNotMerged`. On GitHub, a listing that cannot hold every changed file, beyond GitHub's limit of 3000, returns an error instead of a partial list.
+`MergedFiles`, available through the `MergedFilesLister` interface on the GitHub and test remotes, lists the files a merged pull request added, modified, removed or renamed, with the previous path of a renamed file. A caller uses it to confirm that a specific merge removed a file, not only that the file is gone from the base. `Removes` reports whether a listing removes a path, either by deleting it or by renaming it. The test remote reports a moved file as a rename only when its content did not change. A pull request that is not merged returns `ErrNotMerged`. On GitHub, a listing that cannot hold every changed file, beyond GitHub's limit of 3000, returns an error instead of a partial list.
 
 #### Open a pull request
 
@@ -131,6 +147,16 @@ The `Remote` interface also supports the caller's pull request workflow:
 - `Close` closes a pull request and optionally deletes its head branch. An already closed pull request is left alone.
 - `Revert` opens a pull request undoing a merged change. It removes added files, restores changed files and allows overrides for named paths. The revert branch starts at the base's tip or is brought up to date with it like any other branch. A repeated revert adds a commit to the open revert pull request; history is never rewritten.
 
-`FindPullRequestsByPrefix`, available through the `PrefixFinder` interface on `GitHub` and `Fake`, finds every open pull request whose head branch starts with a prefix, sorted by number. A caller uses it when each write gets its own branch, a stable prefix and a suffix of its own, and a second write must wait while a pull request of the same family is open. It finds only branches in the repository itself, never a fork's branch of that name, and on GitHub it reads every page of the open pull requests. An empty prefix returns `ErrInvalidRequest`. A prefix matches every branch that starts with it, so end it with a separator that the family name cannot contain: `org-a-` must not also find the branches of `org-a-prod-`. The result is not a snapshot: when there is more than one page of open pull requests, a pull request that closes during the read can hide another one.
+`FindPullRequestsByPrefix`, available through the `PrefixFinder` interface on the GitHub and test remotes, finds every open pull request whose head branch starts with a prefix, sorted by number. A caller uses it when each write gets its own branch, a stable prefix and a suffix of its own, and a second write must wait while a pull request of the same family is open. It finds only branches in the repository itself, never a fork's branch of that name, and on GitHub it reads every page of the open pull requests. An empty prefix returns `ErrInvalidRequest`. A prefix matches every branch that starts with it, so end it with a separator that the family name cannot contain: `org-a-` must not also find the branches of `org-a-prod-`. The result is not a snapshot: when there is more than one page of open pull requests, a pull request that closes during the read can hide another one.
 
-`Fake` is an in-process remote for this module's tests and its callers' tests. It implements every remote operation.
+`committest.NewRemote()`, in `commit/committest`, is an in-process remote for this module's tests and its callers' tests. It implements every remote operation.
+
+The released `commit.NewGitHub`, `NewGitHubWithClient`, options and fake types remain as deprecated wrappers and aliases. The implementation uses one internal set of types so old and new import paths interoperate without import cycles. `AuthError` reports an HTTP status without naming a specific host.
+
+#### Manifest normalization and object files
+
+`manifest.Desired` copies a manifest without status, server-assigned metadata, kubectl's last-applied annotation, or known Flux and Argo CD tracking keys. It preserves user-authored pruning, drift-detection, synchronization, hook, and Secret configuration. It does not reconstruct the original source or remove every defaulted field from a live object.
+
+`layout.ObjectFiles(directory, change, name)` returns writes for `change.Apply` and file removals for `change.Remove`, independently of `change.Prune`. The optional naming function preserves caller-specific filenames; nil uses the object's name. Duplicate paths and incomplete objects are refused. Returned Secret bytes remain plaintext in memory: pass these files through `layout.Build`, which performs SOPS encryption, before committing.
+
+The dry run and object rendering both use `manifest.Desired`, so both operate on the same normalized object.

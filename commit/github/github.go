@@ -1,4 +1,4 @@
-package commit
+package github
 
 import (
 	"cmp"
@@ -12,7 +12,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v93/github"
+
+	"github.com/giantswarm/gitops-commit/commit/internal/remote"
+	commit "github.com/giantswarm/gitops-commit/internal/commitmodel"
 )
 
 const (
@@ -23,71 +26,71 @@ const (
 	pageSize       = 100
 )
 
-// GitHub is the Remote for github.com (or a GitHub Enterprise Server) acting
+// Remote is the Remote for github.com (or a GitHub Enterprise Server) acting
 // with the token the caller supplies. It talks REST through google/go-github,
 // never a git or sops binary.
-type GitHub struct {
-	gh *github.Client
+type Remote struct {
+	gh *gogithub.Client
 }
 
-// GitHubOption configures NewGitHub.
-type GitHubOption = github.ClientOptionsFunc
+// Option configures New.
+type Option = gogithub.ClientOptionsFunc
 
 // WithBaseURL points the client at another API root: a GitHub Enterprise
 // Server, or a test server.
-func WithBaseURL(baseURL string) GitHubOption {
-	return github.WithEnterpriseURLs(baseURL, baseURL)
+func WithBaseURL(baseURL string) Option {
+	return gogithub.WithEnterpriseURLs(baseURL, baseURL)
 }
 
 // WithHTTPClient sets the HTTP client the requests go through.
-func WithHTTPClient(c *http.Client) GitHubOption {
-	return github.WithHTTPClient(c)
+func WithHTTPClient(c *http.Client) Option {
+	return gogithub.WithHTTPClient(c)
 }
 
-// NewGitHub builds the Remote from the caller's token. The token is the
-// person's; the module keeps none of its own.
-func NewGitHub(token string, opts ...GitHubOption) (*GitHub, error) {
+// New builds the Remote from the caller's token. The token is the
+// caller's; the module keeps none of its own.
+func New(token string, opts ...Option) (*Remote, error) {
 	if token == "" {
-		return nil, &AuthError{Op: "new client", Status: http.StatusUnauthorized}
+		return nil, &commit.AuthError{Op: "new client", Status: http.StatusUnauthorized}
 	}
-	opts = append([]GitHubOption{github.WithAuthToken(token)}, opts...)
-	gh, err := github.NewClient(opts...)
+	opts = append([]Option{gogithub.WithAuthToken(token)}, opts...)
+	gh, err := gogithub.NewClient(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("github client: %w", err)
 	}
-	return &GitHub{gh: gh}, nil
+	return &Remote{gh: gh}, nil
 }
 
-// NewGitHubWithClient builds the Remote on an HTTP client that already
+// NewWithClient builds the Remote on an HTTP client that already
 // carries the caller's identity — a GitHub App installation transport, a
 // rotated token file — so no token string changes hands. The module adds no
 // credential of its own to it.
-func NewGitHubWithClient(hc *http.Client, opts ...GitHubOption) (*GitHub, error) {
+func NewWithClient(hc *http.Client, opts ...Option) (*Remote, error) {
 	if hc == nil {
-		return nil, &AuthError{Op: "new client", Status: http.StatusUnauthorized}
+		return nil, &commit.AuthError{Op: "new client", Status: http.StatusUnauthorized}
 	}
-	opts = append([]GitHubOption{github.WithHTTPClient(hc)}, opts...)
-	gh, err := github.NewClient(opts...)
+	opts = append([]Option{gogithub.WithHTTPClient(hc)}, opts...)
+	gh, err := gogithub.NewClient(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("github client: %w", err)
 	}
-	return &GitHub{gh: gh}, nil
+	return &Remote{gh: gh}, nil
 }
 
 // CreateBranch creates branch at base's head. An existing branch (GitHub
 // answers 422 to the create) is brought up to date with base instead.
-func (g *GitHub) CreateBranch(ctx context.Context, repo Repository, branch, base string) error {
-	return g.createBranch(ctx, OpCreateBranch, repo, branch, base)
+func (g *Remote) CreateBranch(ctx context.Context, repo commit.Repository, branch, base string) error {
+	return g.createBranch(ctx, commit.OpCreateBranch, repo, branch, base)
 }
 
 // createBranch is CreateBranch with its errors named for op, the operation
 // that brings the branch into existence or up to date.
-func (g *GitHub) createBranch(ctx context.Context, op string, repo Repository, branch, base string) error {
+func (g *Remote) createBranch(ctx context.Context, op string, repo commit.Repository, branch, base string) error {
 	baseRef, _, err := g.gh.Git.GetRef(ctx, repo.Owner, repo.Name, headsPrefix+base)
 	if err != nil {
 		return wrap(op, err)
 	}
-	_, _, err = g.gh.Git.CreateRef(ctx, repo.Owner, repo.Name, github.CreateRef{
+	_, _, err = g.gh.Git.CreateRef(ctx, repo.Owner, repo.Name, gogithub.CreateRef{
 		Ref: refsHeadPrefix + branch,
 		SHA: baseRef.GetObject().GetSHA(),
 	})
@@ -101,14 +104,14 @@ func (g *GitHub) createBranch(ctx context.Context, op string, repo Repository, b
 }
 
 // updateBranch merges base into the existing branch through GitHub's branch
-// merge, as the person and never a force push: 201 is the merge commit, 204
+// merge, with the caller's identity and never a force push: 201 is the merge commit, 204
 // a branch that contains base already, 409 a merge that conflicts, which is
 // ErrStaleBranch naming the branch and its open pull request.
-func (g *GitHub) updateBranch(ctx context.Context, op string, repo Repository, branch, base string) error {
-	_, _, err := g.gh.Repositories.Merge(ctx, repo.Owner, repo.Name, github.RepositoryMergeRequest{
+func (g *Remote) updateBranch(ctx context.Context, op string, repo commit.Repository, branch, base string) error {
+	_, _, err := g.gh.Repositories.Merge(ctx, repo.Owner, repo.Name, gogithub.RepositoryMergeRequest{
 		Base:          branch,
 		Head:          base,
-		CommitMessage: new(updateMessage(branch, base)),
+		CommitMessage: new(remote.UpdateMessage(branch, base)),
 	})
 	if err == nil {
 		return nil
@@ -121,39 +124,39 @@ func (g *GitHub) updateBranch(ctx context.Context, op string, repo Repository, b
 		return wrap(op, err)
 	}
 	if !found {
-		return staleBranch(op, repo, branch, base, "")
+		return remote.StaleBranch(op, repo, branch, base, "")
 	}
-	return staleBranch(op, repo, branch, base, pr.URL)
+	return remote.StaleBranch(op, repo, branch, base, pr.URL)
 }
 
 // Commit writes one commit with files on top of branch: blobs, a tree on the
 // head's tree, the commit, and a fast-forward of the branch. A nil content
 // removes the path from the tree.
-func (g *GitHub) Commit(ctx context.Context, repo Repository, branch, message string, files map[string][]byte) error {
+func (g *Remote) Commit(ctx context.Context, repo commit.Repository, branch, message string, files map[string][]byte) error {
 	if len(files) == 0 {
-		return ErrNoFiles
+		return commit.ErrNoFiles
 	}
 	paths := slices.Sorted(maps.Keys(files))
-	entries := make([]*github.TreeEntry, 0, len(paths))
+	entries := make([]*gogithub.TreeEntry, 0, len(paths))
 	for _, path := range paths {
 		if files[path] == nil {
 			entries = append(entries, deletedEntry(path))
 			continue
 		}
-		entry, err := g.blobEntry(ctx, OpCommit, repo, path, files[path])
+		entry, err := g.blobEntry(ctx, commit.OpCommit, repo, path, files[path])
 		if err != nil {
 			return err
 		}
 		entries = append(entries, entry)
 	}
-	_, err := g.commitEntries(ctx, OpCommit, repo, branch, message, entries)
+	_, err := g.commitEntries(ctx, commit.OpCommit, repo, branch, message, entries)
 	return err
 }
 
 // commitEntries writes one commit of entries on top of branch's head — a
 // tree on the head's tree, the commit, a fast-forward of the branch — with
 // its errors named for op. A removal of a path the head lacks is no change.
-func (g *GitHub) commitEntries(ctx context.Context, op string, repo Repository, branch, message string, entries []*github.TreeEntry) (string, error) {
+func (g *Remote) commitEntries(ctx context.Context, op string, repo commit.Repository, branch, message string, entries []*gogithub.TreeEntry) (string, error) {
 	ref, _, err := g.gh.Git.GetRef(ctx, repo.Owner, repo.Name, headsPrefix+branch)
 	if err != nil {
 		return "", wrap(op, err)
@@ -175,15 +178,15 @@ func (g *GitHub) commitEntries(ctx context.Context, op string, repo Repository, 
 		}
 		treeSHA = tree.GetSHA()
 	}
-	commit, _, err := g.gh.Git.CreateCommit(ctx, repo.Owner, repo.Name, github.Commit{
+	commit, _, err := g.gh.Git.CreateCommit(ctx, repo.Owner, repo.Name, gogithub.Commit{
 		Message: new(message),
-		Tree:    &github.Tree{SHA: new(treeSHA)},
-		Parents: []*github.Commit{{SHA: new(headSHA)}},
+		Tree:    &gogithub.Tree{SHA: new(treeSHA)},
+		Parents: []*gogithub.Commit{{SHA: new(headSHA)}},
 	}, nil)
 	if err != nil {
 		return "", wrap(op, err)
 	}
-	_, _, err = g.gh.Git.UpdateRef(ctx, repo.Owner, repo.Name, refsHeadPrefix+branch, github.UpdateRef{SHA: commit.GetSHA()})
+	_, _, err = g.gh.Git.UpdateRef(ctx, repo.Owner, repo.Name, refsHeadPrefix+branch, gogithub.UpdateRef{SHA: commit.GetSHA()})
 	if err != nil {
 		return "", wrap(op, err)
 	}
@@ -193,11 +196,11 @@ func (g *GitHub) commitEntries(ctx context.Context, op string, repo Repository, 
 // presentRemovals drops the removal of a path the commit at sha does not
 // carry: GitHub refuses a tree that removes an absent path, where removing
 // nothing is no change — a second revert removes what the first did.
-func (g *GitHub) presentRemovals(ctx context.Context, op string, repo Repository, sha string, entries []*github.TreeEntry) ([]*github.TreeEntry, error) {
-	kept := make([]*github.TreeEntry, 0, len(entries))
+func (g *Remote) presentRemovals(ctx context.Context, op string, repo commit.Repository, sha string, entries []*gogithub.TreeEntry) ([]*gogithub.TreeEntry, error) {
+	kept := make([]*gogithub.TreeEntry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.SHA == nil && entry.Content == nil {
-			_, _, _, err := g.gh.Repositories.GetContents(ctx, repo.Owner, repo.Name, entry.GetPath(), &github.RepositoryContentGetOptions{Ref: sha})
+			_, _, _, err := g.gh.Repositories.GetContents(ctx, repo.Owner, repo.Name, entry.GetPath(), &gogithub.RepositoryContentGetOptions{Ref: sha})
 			if hasStatus(err, http.StatusNotFound) {
 				continue
 			}
@@ -212,17 +215,17 @@ func (g *GitHub) presentRemovals(ctx context.Context, op string, repo Repository
 
 // OpenPullRequest opens head against base with the caller's title and body.
 // When head already has an open pull request, that one is returned.
-func (g *GitHub) OpenPullRequest(ctx context.Context, repo Repository, head, base, title, body string) (PullRequest, error) {
+func (g *Remote) OpenPullRequest(ctx context.Context, repo commit.Repository, head, base, title, body string) (commit.PullRequest, error) {
 	return g.openPullRequest(ctx, repo, head, base, title, body, false)
 }
 
 // OpenDraftPullRequest is OpenPullRequest as a draft.
-func (g *GitHub) OpenDraftPullRequest(ctx context.Context, repo Repository, head, base, title, body string) (PullRequest, error) {
+func (g *Remote) OpenDraftPullRequest(ctx context.Context, repo commit.Repository, head, base, title, body string) (commit.PullRequest, error) {
 	return g.openPullRequest(ctx, repo, head, base, title, body, true)
 }
 
-func (g *GitHub) openPullRequest(ctx context.Context, repo Repository, head, base, title, body string, draft bool) (PullRequest, error) {
-	pr, _, err := g.gh.PullRequests.Create(ctx, repo.Owner, repo.Name, github.CreatePullRequest{
+func (g *Remote) openPullRequest(ctx context.Context, repo commit.Repository, head, base, title, body string, draft bool) (commit.PullRequest, error) {
+	pr, _, err := g.gh.PullRequests.Create(ctx, repo.Owner, repo.Name, gogithub.CreatePullRequest{
 		Title: new(title),
 		Head:  head,
 		Base:  base,
@@ -233,38 +236,38 @@ func (g *GitHub) openPullRequest(ctx context.Context, repo Repository, head, bas
 		return toPullRequest(repo, pr), nil
 	}
 	if !hasStatus(err, http.StatusUnprocessableEntity) {
-		return PullRequest{}, wrap(OpOpenPullRequest, err)
+		return commit.PullRequest{}, wrap(commit.OpOpenPullRequest, err)
 	}
 	open, found, listErr := g.findPullRequest(ctx, repo, head)
 	if listErr != nil {
-		return PullRequest{}, wrap(OpOpenPullRequest, listErr)
+		return commit.PullRequest{}, wrap(commit.OpOpenPullRequest, listErr)
 	}
 	if !found {
-		return PullRequest{}, wrap(OpOpenPullRequest, err)
+		return commit.PullRequest{}, wrap(commit.OpOpenPullRequest, err)
 	}
 	return open, nil
 }
 
 // FindPullRequest returns the open pull request of head, if there is one.
-func (g *GitHub) FindPullRequest(ctx context.Context, repo Repository, head string) (PullRequest, bool, error) {
+func (g *Remote) FindPullRequest(ctx context.Context, repo commit.Repository, head string) (commit.PullRequest, bool, error) {
 	pr, found, err := g.findPullRequest(ctx, repo, head)
 	if err != nil {
-		return PullRequest{}, false, wrap(OpFindPullRequest, err)
+		return commit.PullRequest{}, false, wrap(commit.OpFindPullRequest, err)
 	}
 	return pr, found, nil
 }
 
-func (g *GitHub) findPullRequest(ctx context.Context, repo Repository, head string) (PullRequest, bool, error) {
-	open, _, err := g.gh.PullRequests.List(ctx, repo.Owner, repo.Name, &github.PullRequestListOptions{
+func (g *Remote) findPullRequest(ctx context.Context, repo commit.Repository, head string) (commit.PullRequest, bool, error) {
+	open, _, err := g.gh.PullRequests.List(ctx, repo.Owner, repo.Name, &gogithub.PullRequestListOptions{
 		State:       "open",
 		Head:        repo.Owner + ":" + head,
-		ListOptions: github.ListOptions{PerPage: 1},
+		ListOptions: gogithub.ListOptions{PerPage: 1},
 	})
 	if err != nil {
-		return PullRequest{}, false, err
+		return commit.PullRequest{}, false, err
 	}
 	if len(open) == 0 {
-		return PullRequest{}, false, nil
+		return commit.PullRequest{}, false, nil
 	}
 	return toPullRequest(repo, open[0]), true, nil
 }
@@ -276,21 +279,21 @@ func (g *GitHub) findPullRequest(ctx context.Context, repo Repository, head stri
 // fork's pull request, or one whose fork was deleted, is left out. The pages
 // are read oldest first, so a pull request opened during the read goes to
 // the last page and shifts none of the pages still to read.
-func (g *GitHub) FindPullRequestsByPrefix(ctx context.Context, repo Repository, prefix string) ([]PullRequest, error) {
+func (g *Remote) FindPullRequestsByPrefix(ctx context.Context, repo commit.Repository, prefix string) ([]commit.PullRequest, error) {
 	if prefix == "" {
-		return nil, fmt.Errorf("%s: empty prefix: %w", OpFindByPrefix, ErrInvalidRequest)
+		return nil, fmt.Errorf("%s: empty prefix: %w", commit.OpFindByPrefix, commit.ErrInvalidRequest)
 	}
-	var out []PullRequest
-	opts := &github.PullRequestListOptions{
+	var out []commit.PullRequest
+	opts := &gogithub.PullRequestListOptions{
 		State:       "open",
 		Sort:        "created",
 		Direction:   "asc",
-		ListOptions: github.ListOptions{PerPage: pageSize},
+		ListOptions: gogithub.ListOptions{PerPage: pageSize},
 	}
 	for {
 		open, resp, err := g.gh.PullRequests.List(ctx, repo.Owner, repo.Name, opts)
 		if err != nil {
-			return nil, wrap(OpFindByPrefix, err)
+			return nil, wrap(commit.OpFindByPrefix, err)
 		}
 		for _, pr := range open {
 			headRepo := pr.GetHead().GetRepo().GetID()
@@ -303,23 +306,23 @@ func (g *GitHub) FindPullRequestsByPrefix(ctx context.Context, repo Repository, 
 		}
 		opts.Page = resp.NextPage
 	}
-	slices.SortFunc(out, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
+	slices.SortFunc(out, func(a, b commit.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	return out, nil
 }
 
 // Status reads the pull request, its reviews, and the statuses and check runs
 // of its head.
-func (g *GitHub) Status(ctx context.Context, pr PullRequest) (Status, error) {
+func (g *Remote) Status(ctx context.Context, pr commit.PullRequest) (commit.Status, error) {
 	got, _, err := g.gh.PullRequests.Get(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number)
 	if err != nil {
-		return Status{}, wrap(OpStatus, err)
+		return commit.Status{}, wrap(commit.OpStatus, err)
 	}
-	st := Status{HeadSHA: got.GetHead().GetSHA(), Merged: got.GetMerged()}
+	st := commit.Status{HeadSHA: got.GetHead().GetSHA(), Merged: got.GetMerged()}
 	if st.Review, err = g.reviewState(ctx, pr); err != nil {
-		return Status{}, err
+		return commit.Status{}, err
 	}
 	if st.Checks, err = g.checkState(ctx, pr.Repository, st.HeadSHA); err != nil {
-		return Status{}, err
+		return commit.Status{}, err
 	}
 	return st, nil
 }
@@ -327,24 +330,24 @@ func (g *GitHub) Status(ctx context.Context, pr PullRequest) (Status, error) {
 // Merge merges the pull request with the repository's merge method (squash
 // where allowed, else merge commit, else rebase), only if the head is still
 // pr.HeadSHA. GitHub applies its own protection rules to the call.
-func (g *GitHub) Merge(ctx context.Context, pr PullRequest) error {
+func (g *Remote) Merge(ctx context.Context, pr commit.PullRequest) error {
 	method, err := g.mergeMethod(ctx, pr.Repository)
 	if err != nil {
-		return wrap(OpMerge, err)
+		return wrap(commit.OpMerge, err)
 	}
-	_, _, err = g.gh.PullRequests.Merge(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number, "", &github.PullRequestOptions{
+	_, _, err = g.gh.PullRequests.Merge(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number, "", &gogithub.PullRequestOptions{
 		MergeMethod: method,
 		SHA:         pr.HeadSHA,
 	})
 	if err != nil {
-		return wrap(OpMerge, err)
+		return wrap(commit.OpMerge, err)
 	}
 	return nil
 }
 
 // mergeMethod is the repository's merge method: squash where allowed, else
 // merge commit, else rebase.
-func (g *GitHub) mergeMethod(ctx context.Context, repo Repository) (string, error) {
+func (g *Remote) mergeMethod(ctx context.Context, repo commit.Repository) (string, error) {
 	settings, _, err := g.gh.Repositories.Get(ctx, repo.Owner, repo.Name)
 	if err != nil {
 		return "", err
@@ -363,14 +366,14 @@ func (g *GitHub) mergeMethod(ctx context.Context, repo Repository) (string, erro
 // EnableAutoMerge arms GitHub's auto-merge on the pull request with the
 // repository's merge method. Auto-merge is GraphQL-only; the mutation goes
 // through the same client and identity as every other call.
-func (g *GitHub) EnableAutoMerge(ctx context.Context, pr PullRequest) error {
+func (g *Remote) EnableAutoMerge(ctx context.Context, pr commit.PullRequest) error {
 	got, _, err := g.gh.PullRequests.Get(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number)
 	if err != nil {
-		return wrap(OpEnableAutoMerge, err)
+		return wrap(commit.OpEnableAutoMerge, err)
 	}
 	method, err := g.mergeMethod(ctx, pr.Repository)
 	if err != nil {
-		return wrap(OpEnableAutoMerge, err)
+		return wrap(commit.OpEnableAutoMerge, err)
 	}
 	req, err := g.gh.NewRequest(ctx, http.MethodPost, graphqlURL(g.gh.BaseURL()), map[string]any{
 		"query": `mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { clientMutationId } }`,
@@ -380,7 +383,7 @@ func (g *GitHub) EnableAutoMerge(ctx context.Context, pr PullRequest) error {
 		},
 	})
 	if err != nil {
-		return wrap(OpEnableAutoMerge, err)
+		return wrap(commit.OpEnableAutoMerge, err)
 	}
 	var result struct {
 		Errors []struct {
@@ -388,10 +391,10 @@ func (g *GitHub) EnableAutoMerge(ctx context.Context, pr PullRequest) error {
 		} `json:"errors"`
 	}
 	if _, err := g.gh.Do(req, &result); err != nil {
-		return wrap(OpEnableAutoMerge, err)
+		return wrap(commit.OpEnableAutoMerge, err)
 	}
 	if len(result.Errors) > 0 {
-		return fmt.Errorf("%s: %s", OpEnableAutoMerge, result.Errors[0].Message)
+		return fmt.Errorf("%s: %s", commit.OpEnableAutoMerge, result.Errors[0].Message)
 	}
 	return nil
 }
@@ -413,21 +416,21 @@ func graphqlURL(base string) string {
 
 // Close closes the pull request and, when asked, deletes its head branch. A
 // pull request that is closed already (merged or not) is left as it is.
-func (g *GitHub) Close(ctx context.Context, pr PullRequest, deleteBranch bool) error {
+func (g *Remote) Close(ctx context.Context, pr commit.PullRequest, deleteBranch bool) error {
 	got, _, err := g.gh.PullRequests.Get(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number)
 	if err != nil {
-		return wrap(OpClose, err)
+		return wrap(commit.OpClose, err)
 	}
 	if got.GetState() == "closed" {
 		return nil
 	}
-	_, _, err = g.gh.PullRequests.Edit(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number, &github.PullRequest{State: new("closed")})
+	_, _, err = g.gh.PullRequests.Edit(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number, &gogithub.PullRequest{State: new("closed")})
 	if err != nil {
-		return wrap(OpClose, err)
+		return wrap(commit.OpClose, err)
 	}
 	if deleteBranch && got.GetHead().GetRef() != "" {
 		if _, err := g.gh.Git.DeleteRef(ctx, pr.Repository.Owner, pr.Repository.Name, headsPrefix+got.GetHead().GetRef()); err != nil {
-			return wrap(OpClose, err)
+			return wrap(commit.OpClose, err)
 		}
 	}
 	return nil
@@ -439,48 +442,48 @@ func (g *GitHub) Close(ctx context.Context, pr PullRequest, deleteBranch bool) e
 // with the pull request's base the way CreateBranch does — ErrStaleBranch
 // when the base does not merge into it — and the commit lands on its head, so
 // a second revert adds a commit to the open revert pull request.
-func (g *GitHub) Revert(ctx context.Context, pr PullRequest, body string, overrides map[string][]byte) (PullRequest, error) {
+func (g *Remote) Revert(ctx context.Context, pr commit.PullRequest, body string, overrides map[string][]byte) (commit.PullRequest, error) {
 	owner, name := pr.Repository.Owner, pr.Repository.Name
 	got, _, err := g.gh.PullRequests.Get(ctx, owner, name, pr.Number)
 	if err != nil {
-		return PullRequest{}, wrap(OpRevert, err)
+		return commit.PullRequest{}, wrap(commit.OpRevert, err)
 	}
 	if !got.GetMerged() {
-		return PullRequest{}, errRevertNotMerged
+		return commit.PullRequest{}, remote.ErrRevertNotMerged
 	}
 	mergeSHA := got.GetMergeCommitSHA()
 	merge, _, err := g.gh.Git.GetCommit(ctx, owner, name, mergeSHA)
 	if err != nil {
-		return PullRequest{}, wrap(OpRevert, err)
+		return commit.PullRequest{}, wrap(commit.OpRevert, err)
 	}
 	if len(merge.Parents) == 0 {
-		return PullRequest{}, fmt.Errorf("%s: merge commit %s has no parent", OpRevert, mergeSHA)
+		return commit.PullRequest{}, fmt.Errorf("%s: merge commit %s has no parent", commit.OpRevert, mergeSHA)
 	}
 	parentSHA := merge.Parents[0].GetSHA()
 	compare, _, err := g.gh.Repositories.CompareCommits(ctx, owner, name, parentSHA, mergeSHA, nil)
 	if err != nil {
-		return PullRequest{}, wrap(OpRevert, err)
+		return commit.PullRequest{}, wrap(commit.OpRevert, err)
 	}
 	if len(compare.Files) == 0 {
-		return PullRequest{}, ErrNothingToRevert
+		return commit.PullRequest{}, commit.ErrNothingToRevert
 	}
 	entries, err := g.revertEntries(ctx, pr.Repository, parentSHA, compare.Files, overrides)
 	if err != nil {
-		return PullRequest{}, err
+		return commit.PullRequest{}, err
 	}
 	base := got.GetBase().GetRef()
 	pr.Head = got.GetHead().GetRef()
-	branch := revertBranch(pr)
-	if err := g.createBranch(ctx, OpRevert, pr.Repository, branch, base); err != nil {
-		return PullRequest{}, err
+	branch := remote.RevertBranch(pr)
+	if err := g.createBranch(ctx, commit.OpRevert, pr.Repository, branch, base); err != nil {
+		return commit.PullRequest{}, err
 	}
-	headSHA, err := g.commitEntries(ctx, OpRevert, pr.Repository, branch, revertMessage(pr, got.GetTitle(), body), entries)
+	headSHA, err := g.commitEntries(ctx, commit.OpRevert, pr.Repository, branch, remote.RevertMessage(pr, got.GetTitle(), body), entries)
 	if err != nil {
-		return PullRequest{}, err
+		return commit.PullRequest{}, err
 	}
-	revert, err := g.openPullRequest(ctx, pr.Repository, branch, base, revertTitle(got.GetTitle()), body, false)
+	revert, err := g.openPullRequest(ctx, pr.Repository, branch, base, remote.RevertTitle(got.GetTitle()), body, false)
 	if err != nil {
-		return PullRequest{}, err
+		return commit.PullRequest{}, err
 	}
 	// GitHub updates an open pull request's head after the push; the commit
 	// just written is the head.
@@ -491,12 +494,12 @@ func (g *GitHub) Revert(ctx context.Context, pr PullRequest, body string, overri
 // revertEntries inverts a compare's file list: an added file is deleted, a
 // changed or removed file restored from parentSHA, a rename undone on both
 // names. A path in overrides takes that content instead.
-func (g *GitHub) revertEntries(ctx context.Context, repo Repository, parentSHA string, files []*github.CommitFile, overrides map[string][]byte) ([]*github.TreeEntry, error) {
-	entries := make([]*github.TreeEntry, 0, len(files))
+func (g *Remote) revertEntries(ctx context.Context, repo commit.Repository, parentSHA string, files []*gogithub.CommitFile, overrides map[string][]byte) ([]*gogithub.TreeEntry, error) {
+	entries := make([]*gogithub.TreeEntry, 0, len(files))
 	for _, f := range files {
 		path := f.GetFilename()
 		if content, ok := overrides[path]; ok {
-			entry, err := g.blobEntry(ctx, OpRevert, repo, path, content)
+			entry, err := g.blobEntry(ctx, commit.OpRevert, repo, path, content)
 			if err != nil {
 				return nil, err
 			}
@@ -519,41 +522,41 @@ func (g *GitHub) revertEntries(ctx context.Context, repo Repository, parentSHA s
 			}
 			entries = append(entries, deletedEntry(path), entry)
 		default:
-			return nil, fmt.Errorf("%s: %s has status %q", OpRevert, path, f.GetStatus())
+			return nil, fmt.Errorf("%s: %s has status %q", commit.OpRevert, path, f.GetStatus())
 		}
 	}
 	return entries, nil
 }
 
-func (g *GitHub) restoredEntry(ctx context.Context, repo Repository, sha, path string) (*github.TreeEntry, error) {
-	file, _, _, err := g.gh.Repositories.GetContents(ctx, repo.Owner, repo.Name, path, &github.RepositoryContentGetOptions{Ref: sha})
+func (g *Remote) restoredEntry(ctx context.Context, repo commit.Repository, sha, path string) (*gogithub.TreeEntry, error) {
+	file, _, _, err := g.gh.Repositories.GetContents(ctx, repo.Owner, repo.Name, path, &gogithub.RepositoryContentGetOptions{Ref: sha})
 	if err != nil {
-		return nil, wrap(OpRevert, err)
+		return nil, wrap(commit.OpRevert, err)
 	}
 	content, err := file.GetContent()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s at %s: %w", OpRevert, path, sha, err)
+		return nil, fmt.Errorf("%s: %s at %s: %w", commit.OpRevert, path, sha, err)
 	}
-	return g.blobEntry(ctx, OpRevert, repo, path, []byte(content))
+	return g.blobEntry(ctx, commit.OpRevert, repo, path, []byte(content))
 }
 
-func (g *GitHub) blobEntry(ctx context.Context, op string, repo Repository, path string, content []byte) (*github.TreeEntry, error) {
-	blob, _, err := g.gh.Git.CreateBlob(ctx, repo.Owner, repo.Name, github.Blob{
+func (g *Remote) blobEntry(ctx context.Context, op string, repo commit.Repository, path string, content []byte) (*gogithub.TreeEntry, error) {
+	blob, _, err := g.gh.Git.CreateBlob(ctx, repo.Owner, repo.Name, gogithub.Blob{
 		Content:  base64.StdEncoding.EncodeToString(content),
 		Encoding: new("base64"),
 	})
 	if err != nil {
 		return nil, wrap(op, err)
 	}
-	return &github.TreeEntry{Path: new(path), Mode: new(blobMode), Type: new(blobType), SHA: new(blob.GetSHA())}, nil
+	return &gogithub.TreeEntry{Path: new(path), Mode: new(blobMode), Type: new(blobType), SHA: new(blob.GetSHA())}, nil
 }
 
 // Head returns the SHA of the commit at the head of branch, from the
 // branch's ref.
-func (g *GitHub) Head(ctx context.Context, repo Repository, branch string) (string, error) {
+func (g *Remote) Head(ctx context.Context, repo commit.Repository, branch string) (string, error) {
 	ref, _, err := g.gh.Git.GetRef(ctx, repo.Owner, repo.Name, headsPrefix+branch)
 	if err != nil {
-		return "", wrap(OpHead, err)
+		return "", wrap(commit.OpHead, err)
 	}
 	return ref.GetObject().GetSHA(), nil
 }
@@ -562,20 +565,20 @@ func (g *GitHub) Head(ctx context.Context, repo Repository, branch string) (stri
 // — through the Git blob so a file past the contents API's 1 MB inline limit
 // reads whole. GitHub answers 404 for a missing path and for a missing
 // commit alike.
-func (g *GitHub) ReadFile(ctx context.Context, repo Repository, ref, path string) ([]byte, error) {
-	file, _, _, err := g.gh.Repositories.GetContents(ctx, repo.Owner, repo.Name, path, &github.RepositoryContentGetOptions{Ref: ref})
+func (g *Remote) ReadFile(ctx context.Context, repo commit.Repository, ref, path string) ([]byte, error) {
+	file, _, _, err := g.gh.Repositories.GetContents(ctx, repo.Owner, repo.Name, path, &gogithub.RepositoryContentGetOptions{Ref: ref})
 	if hasStatus(err, http.StatusNotFound) {
-		return nil, fmt.Errorf("%s %s/%s@%s: %w", OpReadFile, repo, path, ref, ErrFileNotFound)
+		return nil, fmt.Errorf("%s %s/%s@%s: %w", commit.OpReadFile, repo, path, ref, commit.ErrFileNotFound)
 	}
 	if err != nil {
-		return nil, wrap(OpReadFile, err)
+		return nil, wrap(commit.OpReadFile, err)
 	}
 	if file == nil || file.GetType() != "file" {
-		return nil, fmt.Errorf("%s %s/%s@%s: not a file: %w", OpReadFile, repo, path, ref, ErrFileNotFound)
+		return nil, fmt.Errorf("%s %s/%s@%s: not a file: %w", commit.OpReadFile, repo, path, ref, commit.ErrFileNotFound)
 	}
 	raw, _, err := g.gh.Git.GetBlobRaw(ctx, repo.Owner, repo.Name, file.GetSHA())
 	if err != nil {
-		return nil, wrap(OpReadFile, err)
+		return nil, wrap(commit.OpReadFile, err)
 	}
 	return raw, nil
 }
@@ -584,16 +587,16 @@ func (g *GitHub) ReadFile(ctx context.Context, repo Repository, ref, path string
 // commit — from its recursive Git tree. A tree GitHub truncates is an error,
 // never a partial answer. A commit SHA GitHub does not find is
 // ErrFileNotFound; a missing branch stays the error GitHub answers.
-func (g *GitHub) ListFiles(ctx context.Context, repo Repository, ref, dir string) ([]string, error) {
+func (g *Remote) ListFiles(ctx context.Context, repo commit.Repository, ref, dir string) ([]string, error) {
 	tree, _, err := g.gh.Git.GetTree(ctx, repo.Owner, repo.Name, ref, true)
-	if hasStatus(err, http.StatusNotFound) && isCommitSHA(ref) {
-		return nil, fmt.Errorf("%s %s/%s@%s: no such commit: %w", OpListFiles, repo, dir, ref, ErrFileNotFound)
+	if hasStatus(err, http.StatusNotFound) && remote.IsCommitSHA(ref) {
+		return nil, fmt.Errorf("%s %s/%s@%s: no such commit: %w", commit.OpListFiles, repo, dir, ref, commit.ErrFileNotFound)
 	}
 	if err != nil {
-		return nil, wrap(OpListFiles, err)
+		return nil, wrap(commit.OpListFiles, err)
 	}
 	if tree.GetTruncated() {
-		return nil, fmt.Errorf("%s %s/%s@%s: the repository's tree is too large for one read", OpListFiles, repo, dir, ref)
+		return nil, fmt.Errorf("%s %s/%s@%s: the repository's tree is too large for one read", commit.OpListFiles, repo, dir, ref)
 	}
 	var out []string
 	for _, e := range tree.Entries {
@@ -609,28 +612,28 @@ func (g *GitHub) ListFiles(ctx context.Context, repo Repository, ref, dir string
 // request files endpoint, page by page. GitHub lists at most 3000 files; a
 // listing shorter than the pull request's changed-file count is an error,
 // never a partial answer.
-func (g *GitHub) MergedFiles(ctx context.Context, pr PullRequest) ([]FileChange, error) {
+func (g *Remote) MergedFiles(ctx context.Context, pr commit.PullRequest) ([]commit.FileChange, error) {
 	owner, name := pr.Repository.Owner, pr.Repository.Name
 	got, _, err := g.gh.PullRequests.Get(ctx, owner, name, pr.Number)
 	if err != nil {
-		return nil, wrap(OpMergedFiles, err)
+		return nil, wrap(commit.OpMergedFiles, err)
 	}
 	if !got.GetMerged() {
-		return nil, fmt.Errorf("%s %s#%d: %w", OpMergedFiles, pr.Repository, pr.Number, ErrNotMerged)
+		return nil, fmt.Errorf("%s %s#%d: %w", commit.OpMergedFiles, pr.Repository, pr.Number, commit.ErrNotMerged)
 	}
 	var listed int
-	var out []FileChange
-	opts := &github.ListOptions{PerPage: pageSize}
+	var out []commit.FileChange
+	opts := &gogithub.ListOptions{PerPage: pageSize}
 	for {
 		files, resp, err := g.gh.PullRequests.ListFiles(ctx, owner, name, pr.Number, opts)
 		if err != nil {
-			return nil, wrap(OpMergedFiles, err)
+			return nil, wrap(commit.OpMergedFiles, err)
 		}
 		listed += len(files)
 		for _, f := range files {
 			change, ok, err := toFileChange(f)
 			if err != nil {
-				return nil, fmt.Errorf("%s %s#%d: %w", OpMergedFiles, pr.Repository, pr.Number, err)
+				return nil, fmt.Errorf("%s %s#%d: %w", commit.OpMergedFiles, pr.Repository, pr.Number, err)
 			}
 			if ok {
 				out = append(out, change)
@@ -642,49 +645,49 @@ func (g *GitHub) MergedFiles(ctx context.Context, pr PullRequest) ([]FileChange,
 		opts.Page = resp.NextPage
 	}
 	if listed < got.GetChangedFiles() {
-		return nil, fmt.Errorf("%s %s#%d: GitHub listed %d of %d changed files (it lists at most 3000)", OpMergedFiles, pr.Repository, pr.Number, listed, got.GetChangedFiles())
+		return nil, fmt.Errorf("%s %s#%d: GitHub listed %d of %d changed files (it lists at most 3000)", commit.OpMergedFiles, pr.Repository, pr.Number, listed, got.GetChangedFiles())
 	}
-	slices.SortFunc(out, func(a, b FileChange) int { return strings.Compare(a.Path, b.Path) })
+	slices.SortFunc(out, func(a, b commit.FileChange) int { return strings.Compare(a.Path, b.Path) })
 	return out, nil
 }
 
 // toFileChange maps a GitHub file status to a FileChange: a copy is a new
 // file, a mode or type change a modification, an unchanged file no change
 // (ok false). An unknown status is an error.
-func toFileChange(f *github.CommitFile) (FileChange, bool, error) {
-	change := FileChange{Path: f.GetFilename()}
+func toFileChange(f *gogithub.CommitFile) (commit.FileChange, bool, error) {
+	change := commit.FileChange{Path: f.GetFilename()}
 	switch f.GetStatus() {
 	case "added", "copied":
-		change.Kind = FileAdded
+		change.Kind = commit.FileAdded
 	case "modified", "changed":
-		change.Kind = FileModified
+		change.Kind = commit.FileModified
 	case "removed":
-		change.Kind = FileRemoved
+		change.Kind = commit.FileRemoved
 	case "renamed":
-		change.Kind = FileRenamed
+		change.Kind = commit.FileRenamed
 		change.PreviousPath = f.GetPreviousFilename()
 	case "unchanged":
-		return FileChange{}, false, nil
+		return commit.FileChange{}, false, nil
 	default:
-		return FileChange{}, false, fmt.Errorf("%s has status %q", change.Path, f.GetStatus())
+		return commit.FileChange{}, false, fmt.Errorf("%s has status %q", change.Path, f.GetStatus())
 	}
 	return change, true, nil
 }
 
 // deletedEntry removes path from the tree: an entry without sha and content.
-func deletedEntry(path string) *github.TreeEntry {
-	return &github.TreeEntry{Path: new(path), Mode: new(blobMode), Type: new(blobType)}
+func deletedEntry(path string) *gogithub.TreeEntry {
+	return &gogithub.TreeEntry{Path: new(path), Mode: new(blobMode), Type: new(blobType)}
 }
 
 // reviewState folds the reviews into the latest stance per reviewer.
 // Comments do not change a stance; a dismissal clears it.
-func (g *GitHub) reviewState(ctx context.Context, pr PullRequest) (ReviewState, error) {
+func (g *Remote) reviewState(ctx context.Context, pr commit.PullRequest) (commit.ReviewState, error) {
 	latest := map[string]string{}
-	opts := &github.ListOptions{PerPage: pageSize}
+	opts := &gogithub.ListOptions{PerPage: pageSize}
 	for {
 		reviews, resp, err := g.gh.PullRequests.ListReviews(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number, opts)
 		if err != nil {
-			return "", wrap(OpStatus, err)
+			return "", wrap(commit.OpStatus, err)
 		}
 		for _, r := range reviews {
 			switch state := r.GetState(); state {
@@ -701,13 +704,13 @@ func (g *GitHub) reviewState(ctx context.Context, pr PullRequest) (ReviewState, 
 	}
 }
 
-func rollupReviews(latest map[string]string) ReviewState {
-	state := ReviewNone
+func rollupReviews(latest map[string]string) commit.ReviewState {
+	state := commit.ReviewNone
 	for _, s := range latest {
 		if s == "CHANGES_REQUESTED" {
-			return ReviewChangesRequested
+			return commit.ReviewChangesRequested
 		}
-		state = ReviewApproved
+		state = commit.ReviewApproved
 	}
 	return state
 }
@@ -715,19 +718,19 @@ func rollupReviews(latest map[string]string) ReviewState {
 // checkState folds the combined commit status and every check run of the
 // head into one state: a failure anywhere is failure, anything unfinished is
 // pending, nothing at all is none.
-func (g *GitHub) checkState(ctx context.Context, repo Repository, sha string) (CheckState, error) {
-	combined, _, err := g.gh.Repositories.GetCombinedStatus(ctx, repo.Owner, repo.Name, sha, &github.ListOptions{PerPage: pageSize})
+func (g *Remote) checkState(ctx context.Context, repo commit.Repository, sha string) (commit.CheckState, error) {
+	combined, _, err := g.gh.Repositories.GetCombinedStatus(ctx, repo.Owner, repo.Name, sha, &gogithub.ListOptions{PerPage: pageSize})
 	if err != nil {
-		return "", wrap(OpStatus, err)
+		return "", wrap(commit.OpStatus, err)
 	}
 	total := combined.GetTotalCount()
 	failed := total > 0 && combined.GetState() == "failure"
 	pending := total > 0 && combined.GetState() == "pending"
-	opts := &github.ListCheckRunsOptions{ListOptions: github.ListOptions{PerPage: pageSize}}
+	opts := &gogithub.ListCheckRunsOptions{ListOptions: gogithub.ListOptions{PerPage: pageSize}}
 	for {
 		runs, resp, err := g.gh.Checks.ListCheckRunsForRef(ctx, repo.Owner, repo.Name, sha, opts)
 		if err != nil {
-			return "", wrap(OpStatus, err)
+			return "", wrap(commit.OpStatus, err)
 		}
 		total += len(runs.CheckRuns)
 		for _, run := range runs.CheckRuns {
@@ -748,17 +751,17 @@ func (g *GitHub) checkState(ctx context.Context, repo Repository, sha string) (C
 	}
 	switch {
 	case total == 0:
-		return ChecksNone, nil
+		return commit.ChecksNone, nil
 	case failed:
-		return ChecksFailure, nil
+		return commit.ChecksFailure, nil
 	case pending:
-		return ChecksPending, nil
+		return commit.ChecksPending, nil
 	}
-	return ChecksSuccess, nil
+	return commit.ChecksSuccess, nil
 }
 
-func toPullRequest(repo Repository, pr *github.PullRequest) PullRequest {
-	return PullRequest{
+func toPullRequest(repo commit.Repository, pr *gogithub.PullRequest) commit.PullRequest {
+	return commit.PullRequest{
 		Repository: repo,
 		Number:     pr.GetNumber(),
 		URL:        pr.GetHTMLURL(),
@@ -772,31 +775,31 @@ func toPullRequest(repo Repository, pr *github.PullRequest) PullRequest {
 // 401 or 403 — into AuthError. Rate limits are their own go-github types and
 // stay ordinary errors.
 func wrap(op string, err error) error {
-	var ghErr *github.ErrorResponse
+	var ghErr *gogithub.ErrorResponse
 	if errors.As(err, &ghErr) && ghErr.Response != nil {
 		switch code := ghErr.Response.StatusCode; code {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return &AuthError{Op: op, Status: code}
+			return &commit.AuthError{Op: op, Status: code}
 		}
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }
 
 func hasStatus(err error, code int) bool {
-	var ghErr *github.ErrorResponse
+	var ghErr *gogithub.ErrorResponse
 	return errors.As(err, &ghErr) && ghErr.Response != nil && ghErr.Response.StatusCode == code
 }
 
-// Approve submits an approving review on the pull request as the person,
+// Approve submits an approving review on the pull request with the caller's identity,
 // pinned to pr.HeadSHA when the caller names it. GitHub applies its own
 // rules to the call: the author of a pull request cannot approve it.
-func (g *GitHub) Approve(ctx context.Context, pr PullRequest, body string) error {
-	review := &github.PullRequestReviewRequest{Event: new("APPROVE"), Body: new(body)}
+func (g *Remote) Approve(ctx context.Context, pr commit.PullRequest, body string) error {
+	review := &gogithub.PullRequestReviewRequest{Event: new("APPROVE"), Body: new(body)}
 	if pr.HeadSHA != "" {
 		review.CommitID = new(pr.HeadSHA)
 	}
 	if _, _, err := g.gh.PullRequests.CreateReview(ctx, pr.Repository.Owner, pr.Repository.Name, pr.Number, review); err != nil {
-		return wrap(OpApprove, err)
+		return wrap(commit.OpApprove, err)
 	}
 	return nil
 }
