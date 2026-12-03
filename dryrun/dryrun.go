@@ -36,7 +36,8 @@ var ErrRefused = errors.New("the cluster refuses the change")
 // It returns nil when the cluster accepts every object, and an error wrapping
 // ErrRefused that names each refused object otherwise. A namespace that does
 // not exist yet is an error: admission cannot validate its objects until the
-// namespace exists. An object to prune that is already gone passes. A namespaced object without a
+// namespace exists. An object to prune that is already gone passes.
+// A namespaced object without a
 // namespace, a kind the mapper does not know and a request that fails are
 // errors without ErrRefused: the cluster did not answer for the caller.
 //
@@ -51,8 +52,10 @@ func Check(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper
 	for _, obj := range change.Apply {
 		collect(&refusals, &failures, apply(ctx, client, mapper, fieldManager, obj))
 	}
-	for _, obj := range change.Prune {
-		collect(&refusals, &failures, prune(ctx, client, mapper, obj))
+	if change.Prune {
+		for _, obj := range change.Remove {
+			collect(&refusals, &failures, prune(ctx, client, mapper, obj))
+		}
 	}
 	if len(failures) > 0 {
 		return errors.Join(append(failures, refusals...)...)

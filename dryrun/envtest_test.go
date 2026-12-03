@@ -55,6 +55,7 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	environment := &envtest.Environment{}
+	environment.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "127.0.0.1")
 	admin, err := environment.Start()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start envtest: %v\n", err)
@@ -147,8 +148,8 @@ func (c *envtestCluster) waitForPolicies(ctx context.Context) error {
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		granted := Check(ctx, client, mapper, fieldManager, manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", "")}})
-		blocked := Check(ctx, client, mapper, fieldManager, manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", blockedKey)}})
+		granted := Check(ctx, client, mapper, fieldManager, manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", "")}})
+		blocked := Check(ctx, client, mapper, fieldManager, manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", blockedKey)}})
 		if granted == nil && errors.Is(blocked, ErrRefused) {
 			return nil
 		}
@@ -194,15 +195,15 @@ func TestEnvtestCheck(t *testing.T) {
 		refused    bool
 		incomplete bool
 	}{
-		{name: "create granted", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", "allowed")}}},
-		{name: "update granted", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "allowed")}}},
-		{name: "prune granted", person: editorAccount, change: manifest.Change{Prune: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "")}}},
-		{name: "prune of an object already gone", person: editorAccount, change: manifest.Change{Prune: []*unstructured.Unstructured{configMap(teamNamespace, "gone", "")}}},
-		{name: "refused by RBAC", person: nobodyAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", "")}}, refused: true},
-		{name: "prune refused by RBAC", person: nobodyAccount, change: manifest.Change{Prune: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "")}}, refused: true},
-		{name: "refused by admission", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", blockedKey)}}, refused: true},
-		{name: "missing namespace cannot validate admission", person: adminAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(newNamespace, "new", blockedKey)}}, incomplete: true},
-		{name: "namespace arriving, rights in another namespace", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(newNamespace, "new", "")}}, refused: true},
+		{name: "create granted", person: editorAccount, change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", "allowed")}}},
+		{name: "update granted", person: editorAccount, change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "allowed")}}},
+		{name: "prune granted", person: editorAccount, change: manifest.Change{Prune: true, Remove: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "")}}},
+		{name: "prune of an object already gone", person: editorAccount, change: manifest.Change{Prune: true, Remove: []*unstructured.Unstructured{configMap(teamNamespace, "gone", "")}}},
+		{name: "refused by RBAC", person: nobodyAccount, change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", "")}}, refused: true},
+		{name: "prune refused by RBAC", person: nobodyAccount, change: manifest.Change{Prune: true, Remove: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "")}}, refused: true},
+		{name: "refused by admission", person: editorAccount, change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", blockedKey)}}, refused: true},
+		{name: "missing namespace cannot validate admission", person: adminAccount, change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(newNamespace, "new", blockedKey)}}, incomplete: true},
+		{name: "namespace arriving, rights in another namespace", person: editorAccount, change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(newNamespace, "new", "")}}, refused: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client, mapper, err := cluster.person(test.person)

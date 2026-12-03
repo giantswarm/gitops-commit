@@ -93,9 +93,9 @@ func TestCheckDryRunsEveryObjectAsSent(t *testing.T) {
 	applied := object("ConfigMap", teamNamespace, existingConfigMap)
 	applied.SetResourceVersion("42")
 	applied.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl"}})
-	change := manifest.Change{
-		Apply: []*unstructured.Unstructured{applied, object("Namespace", "", teamNamespace)},
-		Prune: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "old")},
+	change := manifest.Change{Prune: true,
+		Apply:  []*unstructured.Unstructured{applied, object("Namespace", "", teamNamespace)},
+		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "old")},
 	}
 
 	if err := Check(t.Context(), client, testMapper(), fieldManager, change); err != nil {
@@ -136,9 +136,9 @@ func TestCheckNamesEveryRefusal(t *testing.T) {
 		"rbac":      apierrors.NewForbidden(configMaps.GroupResource(), "rbac", errors.New("no binding")),
 		"admission": apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "admission", nil),
 	})
-	change := manifest.Change{
-		Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "rbac"), object("ConfigMap", teamNamespace, "fine")},
-		Prune: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "admission")},
+	change := manifest.Change{Prune: true,
+		Apply:  []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "rbac"), object("ConfigMap", teamNamespace, "fine")},
+		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "admission")},
 	}
 
 	err := Check(t.Context(), client, testMapper(), fieldManager, change)
@@ -165,8 +165,8 @@ func TestCheckPassesWhatIsGone(t *testing.T) {
 	client, _ := recorder(t, map[string]error{
 		"gone": apierrors.NewNotFound(configMaps.GroupResource(), "gone"),
 	})
-	change := manifest.Change{
-		Prune: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "gone")},
+	change := manifest.Change{Prune: true,
+		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "gone")},
 	}
 	if err := Check(t.Context(), client, testMapper(), fieldManager, change); err != nil {
 		t.Fatalf("Check: %v", err)
@@ -180,30 +180,30 @@ func TestCheckFailuresAreNotRefusals(t *testing.T) {
 	}{
 		"missing namespace leaves admission unverified": {
 			errs:   map[string]error{existingConfigMap: apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "new-team")},
-			change: manifest.Change{Apply: []*unstructured.Unstructured{object("ConfigMap", "new-team", existingConfigMap)}},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", "new-team", existingConfigMap)}},
 		},
 		"apply of an unserved resource": {
 			errs:   map[string]error{existingConfigMap: apierrors.NewNotFound(configMaps.GroupResource(), "")},
-			change: manifest.Change{Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}},
 		},
 		"server error beside a refusal": {
 			errs: map[string]error{
 				existingConfigMap: apierrors.NewInternalError(errors.New("etcd down")),
 				"rbac":            apierrors.NewForbidden(configMaps.GroupResource(), "rbac", errors.New("no binding")),
 			},
-			change: manifest.Change{Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap), object("ConfigMap", teamNamespace, "rbac")}},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap), object("ConfigMap", teamNamespace, "rbac")}},
 		},
 		"namespaced object without namespace": {
-			change: manifest.Change{Apply: []*unstructured.Unstructured{object("ConfigMap", "", existingConfigMap)}},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", "", existingConfigMap)}},
 		},
 		"unmapped kind": {
-			change: manifest.Change{Prune: []*unstructured.Unstructured{object("Secret", teamNamespace, existingConfigMap)}},
+			change: manifest.Change{Prune: true, Remove: []*unstructured.Unstructured{object("Secret", teamNamespace, existingConfigMap)}},
 		},
 		"object without kind": {
-			change: manifest.Change{Apply: []*unstructured.Unstructured{{Object: map[string]any{"metadata": map[string]any{"name": existingConfigMap}}}}},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{{Object: map[string]any{"metadata": map[string]any{"name": existingConfigMap}}}}},
 		},
 		"nil object": {
-			change: manifest.Change{Apply: []*unstructured.Unstructured{nil}},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{nil}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestCheckFailuresAreNotRefusals(t *testing.T) {
 
 func TestCheckRequiresItsInputs(t *testing.T) {
 	client, calls := recorder(t, nil)
-	change := manifest.Change{Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}}
+	change := manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}}
 	for name, err := range map[string]error{
 		"no client":        Check(t.Context(), nil, testMapper(), fieldManager, change),
 		"no mapper":        Check(t.Context(), client, nil, fieldManager, change),
@@ -233,12 +233,24 @@ func TestCheckRequiresItsInputs(t *testing.T) {
 	}
 }
 
+func TestCheckDoesNotDeleteWhenPruningIsDisabled(t *testing.T) {
+	client, calls := recorder(t, map[string]error{
+		"retained": apierrors.NewForbidden(configMaps.GroupResource(), "retained", errors.New("no delete permission")),
+	})
+	err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{
+		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "retained")},
+	})
+	if err != nil || len(*calls) != 0 {
+		t.Fatalf("Check = %v, calls = %v; want no deletion", err, *calls)
+	}
+}
+
 func TestCheckKeepsRefusalsBesideFailures(t *testing.T) {
 	client, _ := recorder(t, map[string]error{
 		"unavailable": apierrors.NewInternalError(errors.New("unavailable")),
 		"denied":      apierrors.NewForbidden(configMaps.GroupResource(), "denied", errors.New("no binding")),
 	})
-	err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{
+	err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{Prune: true,
 		Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "unavailable"), object("ConfigMap", teamNamespace, "denied")},
 	})
 	if err == nil || errors.Is(err, ErrRefused) {
