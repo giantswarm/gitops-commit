@@ -51,9 +51,9 @@ func sopsYAMLFor(t *testing.T, pathRegex string) []byte {
 
 // sopsYAMLWithIdentity is sopsYAMLFor with the fresh key's private half, for
 // a test that decrypts what Build encrypted; the module itself never does.
-func sopsYAMLWithIdentity(t *testing.T, pathRegex string) ([]byte, *age.X25519Identity) {
+func sopsYAMLWithIdentity(t *testing.T, pathRegex string) ([]byte, *age.HybridIdentity) {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func sopsYAMLWithIdentity(t *testing.T, pathRegex string) ([]byte, *age.X25519Id
 
 // decrypt is the test's own decryption with the fixture's private key, as
 // sopsenc's tests do; the package under test has none.
-func decrypt(t *testing.T, ciphertext []byte, identity *age.X25519Identity) []byte {
+func decrypt(t *testing.T, ciphertext []byte, identity *age.HybridIdentity) []byte {
 	t.Helper()
 	store := &sopsyaml.Store{}
 	tree, err := store.LoadEncryptedFile(ciphertext)

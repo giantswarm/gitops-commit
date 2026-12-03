@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
 	yamlv3 "gopkg.in/yaml.v3"
 )
 
@@ -61,6 +62,27 @@ func TestEncryptSecretDecryptsToTheSecretWithPlainMetadata(t *testing.T) {
 	annotations, _ := plain["metadata"].(map[string]any)["annotations"].(map[string]any)
 	if annotations["credential.giantswarm.io/operation"] != "0123abcd" {
 		t.Fatalf("annotations = %v", annotations)
+	}
+}
+
+func TestEncryptSecretWithLegacyRecipient(t *testing.T) {
+	identity, err := age.GenerateX25519Identity() //nolint:staticcheck // Existing repositories can use X25519 recipients.
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipient := identity.Recipient().String()
+	encrypted, err := EncryptSecret(credential(), []string{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspected, err := InspectSecret(encrypted)
+	if err != nil || len(inspected.Recipients) != 1 || inspected.Recipients[0] != recipient {
+		t.Fatalf("InspectSecret recipients = %v, %v; want %q", inspected.Recipients, err, recipient)
+	}
+	plain := manifest(t, decrypt(t, encrypted, identity))
+	data, _ := plain["data"].(map[string]any)
+	if data["apiKey"] != base64.StdEncoding.EncodeToString(credential().Data["apiKey"]) {
+		t.Fatal("legacy recipient did not recover the Secret data")
 	}
 }
 
