@@ -1,4 +1,4 @@
-package forgetest
+package committest
 
 import (
 	"bytes"
@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/giantswarm/gitops-commit/forge"
-	"github.com/giantswarm/gitops-commit/forge/internal/remote"
+	"github.com/giantswarm/gitops-commit/commit/internal/remote"
+	commit "github.com/giantswarm/gitops-commit/internal/commitmodel"
 )
 
 // Remote is an in-process Remote for tests — the module's own and its callers':
@@ -35,7 +35,7 @@ type Remote struct {
 // commit. MergeParent is set on the merge commit CreateBranch makes when it
 // brings an existing branch up to date: the base's head it merged in.
 type Commit struct {
-	Repository  forge.Repository
+	Repository  commit.Repository
 	Branch      string
 	Message     string
 	Parent      string
@@ -46,17 +46,17 @@ type Commit struct {
 
 // PullRequest is a pull request the Remote holds, with what the remote knows about it.
 type PullRequest struct {
-	forge.PullRequest
+	commit.PullRequest
 	Title     string
 	Body      string
 	Draft     bool
 	Merged    bool
 	Closed    bool // closed without a merge
 	AutoMerge bool
-	Review    forge.ReviewState
+	Review    commit.ReviewState
 	// Approvals are the bodies of the approving reviews Approve submitted, in order.
 	Approvals []string
-	Checks    forge.CheckState
+	Checks    commit.CheckState
 
 	mergeBase string // head of the base when the pull request was merged
 }
@@ -70,14 +70,14 @@ func NewRemote() *Remote {
 }
 
 // AddBranch seeds branch in repo with one commit holding files (nil for an empty tree).
-func (f *Remote) AddBranch(repo forge.Repository, branch string, files map[string][]byte) {
+func (f *Remote) AddBranch(repo commit.Repository, branch string, files map[string][]byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.write(repo, branch, "seed", "", files)
 }
 
 // Commits returns the commits made on branch after its seed, oldest first.
-func (f *Remote) Commits(repo forge.Repository, branch string) []Commit {
+func (f *Remote) Commits(repo commit.Repository, branch string) []Commit {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []Commit
@@ -95,7 +95,7 @@ func (f *Remote) Commits(repo forge.Repository, branch string) []Commit {
 }
 
 // Files returns the tree at the head of branch.
-func (f *Remote) Files(repo forge.Repository, branch string) map[string][]byte {
+func (f *Remote) Files(repo commit.Repository, branch string) map[string][]byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return cloneTree(f.commits[f.heads[key(repo, branch)]].Files)
@@ -113,7 +113,7 @@ func (f *Remote) PullRequests() []PullRequest {
 }
 
 // SetReview sets the review rollup the Remote reports for pr.
-func (f *Remote) SetReview(pr forge.PullRequest, state forge.ReviewState) {
+func (f *Remote) SetReview(pr commit.PullRequest, state commit.ReviewState) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p := f.find(pr); p != nil {
@@ -122,7 +122,7 @@ func (f *Remote) SetReview(pr forge.PullRequest, state forge.ReviewState) {
 }
 
 // SetChecks sets the check rollup the Remote reports for pr.
-func (f *Remote) SetChecks(pr forge.PullRequest, state forge.CheckState) {
+func (f *Remote) SetChecks(pr commit.PullRequest, state commit.CheckState) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if p := f.find(pr); p != nil {
@@ -134,18 +134,18 @@ func (f *Remote) SetChecks(pr forge.PullRequest, state forge.CheckState) {
 // existing one that lacks base's head takes a merge commit with base's
 // changes since their common ancestor, or ErrStaleBranch when a path changed
 // on both sides differently.
-func (f *Remote) CreateBranch(_ context.Context, repo forge.Repository, branch, base string) error {
+func (f *Remote) CreateBranch(_ context.Context, repo commit.Repository, branch, base string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpCreateBranch]; err != nil {
+	if err := f.Fail[commit.OpCreateBranch]; err != nil {
 		return err
 	}
-	return f.createBranch(forge.OpCreateBranch, repo, branch, base)
+	return f.createBranch(commit.OpCreateBranch, repo, branch, base)
 }
 
 // createBranch is CreateBranch with its errors named for op. The caller
 // holds the lock.
-func (f *Remote) createBranch(op string, repo forge.Repository, branch, base string) error {
+func (f *Remote) createBranch(op string, repo commit.Repository, branch, base string) error {
 	baseSHA, ok := f.heads[key(repo, base)]
 	if !ok {
 		return fmt.Errorf("%s: %s has no branch %q", op, repo, base)
@@ -263,21 +263,21 @@ func sameEntry(a []byte, inA bool, b []byte, inB bool) bool {
 }
 
 // Commit implements Remote.
-func (f *Remote) Commit(_ context.Context, repo forge.Repository, branch, message string, files map[string][]byte) error {
+func (f *Remote) Commit(_ context.Context, repo commit.Repository, branch, message string, files map[string][]byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpCommit]; err != nil {
+	if err := f.Fail[commit.OpCommit]; err != nil {
 		return err
 	}
 	if len(files) == 0 {
-		return forge.ErrNoFiles
+		return commit.ErrNoFiles
 	}
-	return f.commit(forge.OpCommit, repo, branch, message, files)
+	return f.commit(commit.OpCommit, repo, branch, message, files)
 }
 
 // commit writes one commit with files on top of branch's head, its errors
 // named for op. The caller holds the lock.
-func (f *Remote) commit(op string, repo forge.Repository, branch, message string, files map[string][]byte) error {
+func (f *Remote) commit(op string, repo commit.Repository, branch, message string, files map[string][]byte) error {
 	parent, ok := f.heads[key(repo, branch)]
 	if !ok {
 		return fmt.Errorf("%s: %s has no branch %q", op, repo, branch)
@@ -298,15 +298,15 @@ func (f *Remote) commit(op string, repo forge.Repository, branch, message string
 }
 
 // Head implements HeadReader.
-func (f *Remote) Head(_ context.Context, repo forge.Repository, branch string) (string, error) {
+func (f *Remote) Head(_ context.Context, repo commit.Repository, branch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpHead]; err != nil {
+	if err := f.Fail[commit.OpHead]; err != nil {
 		return "", err
 	}
 	sha, ok := f.heads[key(repo, branch)]
 	if !ok {
-		return "", fmt.Errorf("%s: %s has no branch %q", forge.OpHead, repo, branch)
+		return "", fmt.Errorf("%s: %s has no branch %q", commit.OpHead, repo, branch)
 	}
 	return sha, nil
 }
@@ -315,7 +315,7 @@ func (f *Remote) Head(_ context.Context, repo forge.Repository, branch string) (
 // ref shaped like a commit SHA that names neither is ErrFileNotFound, as on
 // GitHub; any other unknown ref names a missing branch. The caller holds the
 // lock.
-func (f *Remote) resolve(op string, repo forge.Repository, ref string) (string, error) {
+func (f *Remote) resolve(op string, repo commit.Repository, ref string) (string, error) {
 	if sha, ok := f.heads[key(repo, ref)]; ok {
 		return sha, nil
 	}
@@ -323,37 +323,37 @@ func (f *Remote) resolve(op string, repo forge.Repository, ref string) (string, 
 		return ref, nil
 	}
 	if remote.IsCommitSHA(ref) {
-		return "", fmt.Errorf("%s %s@%s: no such commit: %w", op, repo, ref, forge.ErrFileNotFound)
+		return "", fmt.Errorf("%s %s@%s: no such commit: %w", op, repo, ref, commit.ErrFileNotFound)
 	}
 	return "", fmt.Errorf("%s: %s has no branch %q", op, repo, ref)
 }
 
 // ReadFile implements Reader.
-func (f *Remote) ReadFile(_ context.Context, repo forge.Repository, ref, path string) ([]byte, error) {
+func (f *Remote) ReadFile(_ context.Context, repo commit.Repository, ref, path string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpReadFile]; err != nil {
+	if err := f.Fail[commit.OpReadFile]; err != nil {
 		return nil, err
 	}
-	sha, err := f.resolve(forge.OpReadFile, repo, ref)
+	sha, err := f.resolve(commit.OpReadFile, repo, ref)
 	if err != nil {
 		return nil, err
 	}
 	content, ok := f.commits[sha].Files[path]
 	if !ok {
-		return nil, fmt.Errorf("%s %s/%s@%s: %w", forge.OpReadFile, repo, path, ref, forge.ErrFileNotFound)
+		return nil, fmt.Errorf("%s %s/%s@%s: %w", commit.OpReadFile, repo, path, ref, commit.ErrFileNotFound)
 	}
 	return slices.Clone(content), nil
 }
 
 // ListFiles implements Lister.
-func (f *Remote) ListFiles(_ context.Context, repo forge.Repository, ref, dir string) ([]string, error) {
+func (f *Remote) ListFiles(_ context.Context, repo commit.Repository, ref, dir string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpListFiles]; err != nil {
+	if err := f.Fail[commit.OpListFiles]; err != nil {
 		return nil, err
 	}
-	sha, err := f.resolve(forge.OpListFiles, repo, ref)
+	sha, err := f.resolve(commit.OpListFiles, repo, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -368,36 +368,36 @@ func (f *Remote) ListFiles(_ context.Context, repo forge.Repository, ref, dir st
 }
 
 // OpenPullRequest implements Remote.
-func (f *Remote) OpenPullRequest(_ context.Context, repo forge.Repository, head, base, title, body string) (forge.PullRequest, error) {
+func (f *Remote) OpenPullRequest(_ context.Context, repo commit.Repository, head, base, title, body string) (commit.PullRequest, error) {
 	return f.openPullRequest(repo, head, base, title, body, false)
 }
 
 // OpenDraftPullRequest implements Remote.
-func (f *Remote) OpenDraftPullRequest(_ context.Context, repo forge.Repository, head, base, title, body string) (forge.PullRequest, error) {
+func (f *Remote) OpenDraftPullRequest(_ context.Context, repo commit.Repository, head, base, title, body string) (commit.PullRequest, error) {
 	return f.openPullRequest(repo, head, base, title, body, true)
 }
 
-func (f *Remote) openPullRequest(repo forge.Repository, head, base, title, body string, draft bool) (forge.PullRequest, error) {
+func (f *Remote) openPullRequest(repo commit.Repository, head, base, title, body string, draft bool) (commit.PullRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.openLocked(repo, head, base, title, body, draft)
 }
 
 // openLocked is openPullRequest for a caller that holds the lock.
-func (f *Remote) openLocked(repo forge.Repository, head, base, title, body string, draft bool) (forge.PullRequest, error) {
-	if err := f.Fail[forge.OpOpenPullRequest]; err != nil {
-		return forge.PullRequest{}, err
+func (f *Remote) openLocked(repo commit.Repository, head, base, title, body string, draft bool) (commit.PullRequest, error) {
+	if err := f.Fail[commit.OpOpenPullRequest]; err != nil {
+		return commit.PullRequest{}, err
 	}
 	headSHA, ok := f.heads[key(repo, head)]
 	if !ok {
-		return forge.PullRequest{}, fmt.Errorf("%s: %s has no branch %q", forge.OpOpenPullRequest, repo, head)
+		return commit.PullRequest{}, fmt.Errorf("%s: %s has no branch %q", commit.OpOpenPullRequest, repo, head)
 	}
 	if pr := f.findOpen(repo, head); pr != nil {
 		pr.HeadSHA = headSHA
 		return pr.PullRequest, nil
 	}
 	pr := &PullRequest{
-		PullRequest: forge.PullRequest{
+		PullRequest: commit.PullRequest{
 			Repository: repo,
 			Number:     len(f.prs) + 1,
 			URL:        fmt.Sprintf("https://github.example/%s/pull/%d", repo, len(f.prs)+1),
@@ -408,23 +408,23 @@ func (f *Remote) openLocked(repo forge.Repository, head, base, title, body strin
 		Title:  title,
 		Body:   body,
 		Draft:  draft,
-		Review: forge.ReviewNone,
-		Checks: forge.ChecksNone,
+		Review: commit.ReviewNone,
+		Checks: commit.ChecksNone,
 	}
 	f.prs = append(f.prs, pr)
 	return pr.PullRequest, nil
 }
 
 // FindPullRequest implements Remote.
-func (f *Remote) FindPullRequest(_ context.Context, repo forge.Repository, head string) (forge.PullRequest, bool, error) {
+func (f *Remote) FindPullRequest(_ context.Context, repo commit.Repository, head string) (commit.PullRequest, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpFindPullRequest]; err != nil {
-		return forge.PullRequest{}, false, err
+	if err := f.Fail[commit.OpFindPullRequest]; err != nil {
+		return commit.PullRequest{}, false, err
 	}
 	pr := f.findOpen(repo, head)
 	if pr == nil {
-		return forge.PullRequest{}, false, nil
+		return commit.PullRequest{}, false, nil
 	}
 	pr.HeadSHA = f.heads[key(repo, head)]
 	return pr.PullRequest, true, nil
@@ -432,16 +432,16 @@ func (f *Remote) FindPullRequest(_ context.Context, repo forge.Repository, head 
 
 // FindPullRequestsByPrefix implements PrefixFinder. Every branch of the Remote
 // is in its repository: the Remote holds no forks.
-func (f *Remote) FindPullRequestsByPrefix(_ context.Context, repo forge.Repository, prefix string) ([]forge.PullRequest, error) {
+func (f *Remote) FindPullRequestsByPrefix(_ context.Context, repo commit.Repository, prefix string) ([]commit.PullRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpFindByPrefix]; err != nil {
+	if err := f.Fail[commit.OpFindByPrefix]; err != nil {
 		return nil, err
 	}
 	if prefix == "" {
-		return nil, fmt.Errorf("%s: empty prefix: %w", forge.OpFindByPrefix, forge.ErrInvalidRequest)
+		return nil, fmt.Errorf("%s: empty prefix: %w", commit.OpFindByPrefix, commit.ErrInvalidRequest)
 	}
-	var out []forge.PullRequest
+	var out []commit.PullRequest
 	for _, p := range f.prs {
 		if p.Repository == repo && p.open() && strings.HasPrefix(p.Head, prefix) {
 			pr := p.PullRequest
@@ -449,38 +449,38 @@ func (f *Remote) FindPullRequestsByPrefix(_ context.Context, repo forge.Reposito
 			out = append(out, pr)
 		}
 	}
-	slices.SortFunc(out, func(a, b forge.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
+	slices.SortFunc(out, func(a, b commit.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	return out, nil
 }
 
 // EnableAutoMerge implements Remote: the pull request is marked, nothing merges by itself.
-func (f *Remote) EnableAutoMerge(_ context.Context, pr forge.PullRequest) error {
+func (f *Remote) EnableAutoMerge(_ context.Context, pr commit.PullRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpEnableAutoMerge]; err != nil {
+	if err := f.Fail[commit.OpEnableAutoMerge]; err != nil {
 		return err
 	}
 	p := f.find(pr)
 	if p == nil {
-		return fmt.Errorf("%s: %s has no pull request %d", forge.OpEnableAutoMerge, pr.Repository, pr.Number)
+		return fmt.Errorf("%s: %s has no pull request %d", commit.OpEnableAutoMerge, pr.Repository, pr.Number)
 	}
 	if !p.open() {
-		return fmt.Errorf("%s: pull request %d is not open", forge.OpEnableAutoMerge, pr.Number)
+		return fmt.Errorf("%s: pull request %d is not open", commit.OpEnableAutoMerge, pr.Number)
 	}
 	p.AutoMerge = true
 	return nil
 }
 
 // Close implements Remote.
-func (f *Remote) Close(_ context.Context, pr forge.PullRequest, deleteBranch bool) error {
+func (f *Remote) Close(_ context.Context, pr commit.PullRequest, deleteBranch bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpClose]; err != nil {
+	if err := f.Fail[commit.OpClose]; err != nil {
 		return err
 	}
 	p := f.find(pr)
 	if p == nil {
-		return fmt.Errorf("%s: %s has no pull request %d", forge.OpClose, pr.Repository, pr.Number)
+		return fmt.Errorf("%s: %s has no pull request %d", commit.OpClose, pr.Repository, pr.Number)
 	}
 	if !p.open() {
 		return nil
@@ -496,23 +496,23 @@ func (f *Remote) Close(_ context.Context, pr forge.PullRequest, deleteBranch boo
 // the base as it was at the merge, in one commit on the head of the revert
 // branch, created at the base's tip or brought up to date with it as
 // CreateBranch does.
-func (f *Remote) Revert(_ context.Context, pr forge.PullRequest, body string, overrides map[string][]byte) (forge.PullRequest, error) {
+func (f *Remote) Revert(_ context.Context, pr commit.PullRequest, body string, overrides map[string][]byte) (commit.PullRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpRevert]; err != nil {
-		return forge.PullRequest{}, err
+	if err := f.Fail[commit.OpRevert]; err != nil {
+		return commit.PullRequest{}, err
 	}
 	p := f.find(pr)
 	if p == nil {
-		return forge.PullRequest{}, fmt.Errorf("%s: %s has no pull request %d", forge.OpRevert, pr.Repository, pr.Number)
+		return commit.PullRequest{}, fmt.Errorf("%s: %s has no pull request %d", commit.OpRevert, pr.Repository, pr.Number)
 	}
 	if !p.Merged {
-		return forge.PullRequest{}, remote.ErrRevertNotMerged
+		return commit.PullRequest{}, remote.ErrRevertNotMerged
 	}
 	before := f.commits[p.mergeBase].Files
 	changed := changedPaths(before, f.commits[p.HeadSHA].Files)
 	if len(changed) == 0 {
-		return forge.PullRequest{}, forge.ErrNothingToRevert
+		return commit.PullRequest{}, commit.ErrNothingToRevert
 	}
 	files := make(map[string][]byte, len(changed))
 	for path := range changed {
@@ -526,11 +526,11 @@ func (f *Remote) Revert(_ context.Context, pr forge.PullRequest, body string, ov
 		}
 	}
 	branch := remote.RevertBranch(p.PullRequest)
-	if err := f.createBranch(forge.OpRevert, p.Repository, branch, p.Base); err != nil {
-		return forge.PullRequest{}, err
+	if err := f.createBranch(commit.OpRevert, p.Repository, branch, p.Base); err != nil {
+		return commit.PullRequest{}, err
 	}
-	if err := f.commit(forge.OpRevert, p.Repository, branch, remote.RevertMessage(p.PullRequest, p.Title, body), files); err != nil {
-		return forge.PullRequest{}, err
+	if err := f.commit(commit.OpRevert, p.Repository, branch, remote.RevertMessage(p.PullRequest, p.Title, body), files); err != nil {
+		return commit.PullRequest{}, err
 	}
 	return f.openLocked(p.Repository, branch, p.Base, remote.RevertTitle(p.Title), body, false)
 }
@@ -560,23 +560,23 @@ func changedPaths(before, after map[string][]byte) map[string]bool {
 // an added path carries is reported as that path's rename; removed and added
 // paths pair in path order. GitHub also detects a rename whose content
 // changed, which the Remote reports as a removal and an addition.
-func (f *Remote) MergedFiles(_ context.Context, pr forge.PullRequest) ([]forge.FileChange, error) {
+func (f *Remote) MergedFiles(_ context.Context, pr commit.PullRequest) ([]commit.FileChange, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpMergedFiles]; err != nil {
+	if err := f.Fail[commit.OpMergedFiles]; err != nil {
 		return nil, err
 	}
 	p := f.find(pr)
 	if p == nil {
-		return nil, fmt.Errorf("%s: %s has no pull request %d", forge.OpMergedFiles, pr.Repository, pr.Number)
+		return nil, fmt.Errorf("%s: %s has no pull request %d", commit.OpMergedFiles, pr.Repository, pr.Number)
 	}
 	if !p.Merged {
-		return nil, fmt.Errorf("%s %s#%d: %w", forge.OpMergedFiles, pr.Repository, pr.Number, forge.ErrNotMerged)
+		return nil, fmt.Errorf("%s %s#%d: %w", commit.OpMergedFiles, pr.Repository, pr.Number, commit.ErrNotMerged)
 	}
 	before := f.commits[f.mergeBase(p.HeadSHA, p.mergeBase)].Files
 	after := f.commits[p.HeadSHA].Files
 	var added, removed []string
-	changes := map[string]forge.FileChange{}
+	changes := map[string]commit.FileChange{}
 	for _, path := range slices.Sorted(maps.Keys(changedPaths(before, after))) {
 		_, was := before[path]
 		_, is := after[path]
@@ -586,7 +586,7 @@ func (f *Remote) MergedFiles(_ context.Context, pr forge.PullRequest) ([]forge.F
 		case !is:
 			removed = append(removed, path)
 		default:
-			changes[path] = forge.FileChange{Path: path, Kind: forge.FileModified}
+			changes[path] = commit.FileChange{Path: path, Kind: commit.FileModified}
 		}
 	}
 	renamed := map[string]bool{}
@@ -595,18 +595,18 @@ func (f *Remote) MergedFiles(_ context.Context, pr forge.PullRequest) ([]forge.F
 			return !renamed[path] && len(after[path]) > 0 && bytes.Equal(before[old], after[path])
 		})
 		if i < 0 {
-			changes[old] = forge.FileChange{Path: old, Kind: forge.FileRemoved}
+			changes[old] = commit.FileChange{Path: old, Kind: commit.FileRemoved}
 			continue
 		}
 		renamed[added[i]] = true
-		changes[added[i]] = forge.FileChange{Path: added[i], Kind: forge.FileRenamed, PreviousPath: old}
+		changes[added[i]] = commit.FileChange{Path: added[i], Kind: commit.FileRenamed, PreviousPath: old}
 	}
 	for _, path := range added {
 		if !renamed[path] {
-			changes[path] = forge.FileChange{Path: path, Kind: forge.FileAdded}
+			changes[path] = commit.FileChange{Path: path, Kind: commit.FileAdded}
 		}
 	}
-	out := make([]forge.FileChange, 0, len(changes))
+	out := make([]commit.FileChange, 0, len(changes))
 	for _, path := range slices.Sorted(maps.Keys(changes)) {
 		out = append(out, changes[path])
 	}
@@ -614,35 +614,35 @@ func (f *Remote) MergedFiles(_ context.Context, pr forge.PullRequest) ([]forge.F
 }
 
 // Status implements Remote.
-func (f *Remote) Status(_ context.Context, pr forge.PullRequest) (forge.Status, error) {
+func (f *Remote) Status(_ context.Context, pr commit.PullRequest) (commit.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpStatus]; err != nil {
-		return forge.Status{}, err
+	if err := f.Fail[commit.OpStatus]; err != nil {
+		return commit.Status{}, err
 	}
 	p := f.find(pr)
 	if p == nil {
-		return forge.Status{}, fmt.Errorf("%s: %s has no pull request %d", forge.OpStatus, pr.Repository, pr.Number)
+		return commit.Status{}, fmt.Errorf("%s: %s has no pull request %d", commit.OpStatus, pr.Repository, pr.Number)
 	}
-	return forge.Status{HeadSHA: f.heads[key(p.Repository, p.Head)], Merged: p.Merged, Review: p.Review, Checks: p.Checks}, nil
+	return commit.Status{HeadSHA: f.heads[key(p.Repository, p.Head)], Merged: p.Merged, Review: p.Review, Checks: p.Checks}, nil
 }
 
 // Merge implements Remote: the base fast-forwards to the head.
-func (f *Remote) Merge(_ context.Context, pr forge.PullRequest) error {
+func (f *Remote) Merge(_ context.Context, pr commit.PullRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpMerge]; err != nil {
+	if err := f.Fail[commit.OpMerge]; err != nil {
 		return err
 	}
 	p := f.find(pr)
 	if p == nil {
-		return fmt.Errorf("%s: %s has no pull request %d", forge.OpMerge, pr.Repository, pr.Number)
+		return fmt.Errorf("%s: %s has no pull request %d", commit.OpMerge, pr.Repository, pr.Number)
 	}
 	if p.Closed {
-		return fmt.Errorf("%s: pull request %d is closed", forge.OpMerge, pr.Number)
+		return fmt.Errorf("%s: pull request %d is closed", commit.OpMerge, pr.Number)
 	}
 	if head := f.heads[key(p.Repository, p.Head)]; head != pr.HeadSHA {
-		return fmt.Errorf("%s: head is %s, not %s", forge.OpMerge, head, pr.HeadSHA)
+		return fmt.Errorf("%s: head is %s, not %s", commit.OpMerge, head, pr.HeadSHA)
 	}
 	p.Merged = true
 	p.HeadSHA = pr.HeadSHA
@@ -651,7 +651,7 @@ func (f *Remote) Merge(_ context.Context, pr forge.PullRequest) error {
 	return nil
 }
 
-func (f *Remote) findOpen(repo forge.Repository, head string) *PullRequest {
+func (f *Remote) findOpen(repo commit.Repository, head string) *PullRequest {
 	for _, p := range f.prs {
 		if p.Repository == repo && p.Head == head && p.open() {
 			return p
@@ -660,7 +660,7 @@ func (f *Remote) findOpen(repo forge.Repository, head string) *PullRequest {
 	return nil
 }
 
-func (f *Remote) find(pr forge.PullRequest) *PullRequest {
+func (f *Remote) find(pr commit.PullRequest) *PullRequest {
 	for _, p := range f.prs {
 		if p.Repository == pr.Repository && p.Number == pr.Number {
 			return p
@@ -671,13 +671,13 @@ func (f *Remote) find(pr forge.PullRequest) *PullRequest {
 
 // write stores a commit whose sha is derived from its parent, message and tree,
 // and moves the branch head to it. The caller holds the lock.
-func (f *Remote) write(repo forge.Repository, branch, message, parent string, tree map[string][]byte) {
+func (f *Remote) write(repo commit.Repository, branch, message, parent string, tree map[string][]byte) {
 	f.writeMerge(repo, branch, message, parent, "", tree)
 }
 
 // writeMerge is write for a commit with a second parent, the base head a
 // merge brought in; "" for an ordinary commit.
-func (f *Remote) writeMerge(repo forge.Repository, branch, message, parent, mergeParent string, tree map[string][]byte) {
+func (f *Remote) writeMerge(repo commit.Repository, branch, message, parent, mergeParent string, tree map[string][]byte) {
 	h := sha256.New()
 	h.Write([]byte(parent + "\n" + mergeParent + "\n" + message + "\n"))
 	for _, path := range slices.Sorted(maps.Keys(tree)) {
@@ -704,27 +704,27 @@ func cloneTree(tree map[string][]byte) map[string][]byte {
 	return out
 }
 
-func key(repo forge.Repository, branch string) string { return repo.String() + "#" + branch }
+func key(repo commit.Repository, branch string) string { return repo.String() + "#" + branch }
 
 // Approve implements Remote: the approval is recorded on the pull request and
 // the review rollup becomes approved unless changes are requested. An unknown
 // or closed pull request is an error.
-func (f *Remote) Approve(_ context.Context, pr forge.PullRequest, body string) error {
+func (f *Remote) Approve(_ context.Context, pr commit.PullRequest, body string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpApprove]; err != nil {
+	if err := f.Fail[commit.OpApprove]; err != nil {
 		return err
 	}
 	p := f.find(pr)
 	if p == nil {
-		return fmt.Errorf("%s: %s has no pull request #%d", forge.OpApprove, pr.Repository, pr.Number)
+		return fmt.Errorf("%s: %s has no pull request #%d", commit.OpApprove, pr.Repository, pr.Number)
 	}
 	if !p.open() {
-		return fmt.Errorf("%s: %s#%d is not open", forge.OpApprove, pr.Repository, pr.Number)
+		return fmt.Errorf("%s: %s#%d is not open", commit.OpApprove, pr.Repository, pr.Number)
 	}
 	p.Approvals = append(p.Approvals, body)
-	if p.Review != forge.ReviewChangesRequested {
-		p.Review = forge.ReviewApproved
+	if p.Review != commit.ReviewChangesRequested {
+		p.Review = commit.ReviewApproved
 	}
 	return nil
 }

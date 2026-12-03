@@ -2,12 +2,11 @@ package layout
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"maps"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/provenance"
 )
 
@@ -104,7 +103,7 @@ func TestBuildCluster(t *testing.T) {
 			base[SOPSConfigFile] = sopsYAMLFor(t, "management-clusters/.*secret.*")
 			base[orgFile] = []byte("kind: Organization\n")
 			fake := seed(t, base)
-			plan, err := BuildCluster(context.Background(), fake, cluster(t, true), clusterWrite())
+			plan, err := BuildCluster(t.Context(), fake, cluster(t, true), clusterWrite())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -132,7 +131,7 @@ func TestBuildCluster(t *testing.T) {
 			// A re-run against the merged files changes nothing.
 			merged := maps.Clone(base)
 			maps.Copy(merged, files)
-			again, err := BuildCluster(context.Background(), seed(t, merged), cluster(t, true), clusterWrite())
+			again, err := BuildCluster(t.Context(), seed(t, merged), cluster(t, true), clusterWrite())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +158,7 @@ func TestRemoveCluster(t *testing.T) {
 		prune bool
 	}{{"pruning owner", true}, {"non-pruning owner", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			plan, err := RemoveCluster(context.Background(), seed(t, base), cluster(t, tc.prune))
+			plan, err := RemoveCluster(t.Context(), seed(t, base), cluster(t, tc.prune))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +176,7 @@ func TestRemoveCluster(t *testing.T) {
 	}
 
 	t.Run("already removed", func(t *testing.T) {
-		plan, err := RemoveCluster(context.Background(), seed(t, map[string][]byte{orgFile: []byte("x")}), cluster(t, true))
+		plan, err := RemoveCluster(t.Context(), seed(t, map[string][]byte{orgFile: []byte("x")}), cluster(t, true))
 		if err != nil || plan.Changed() {
 			t.Fatalf("plan = %v, %v", plan, err)
 		}
@@ -224,7 +223,7 @@ func TestClusterRefusals(t *testing.T) {
 		{"secret without .sops.yaml", withOrg, clusterWrite(), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := BuildCluster(context.Background(), seed(t, tc.base), cluster(t, true), tc.write)
+			_, err := BuildCluster(t.Context(), seed(t, tc.base), cluster(t, true), tc.write)
 			if err == nil || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("BuildCluster error = %v, want %v", err, tc.want)
 			}
@@ -232,7 +231,7 @@ func TestClusterRefusals(t *testing.T) {
 	}
 
 	t.Run("organization's directory named in the refusal", func(t *testing.T) {
-		_, err := BuildCluster(context.Background(), seed(t, nil), cluster(t, true), clusterWrite())
+		_, err := BuildCluster(t.Context(), seed(t, nil), cluster(t, true), clusterWrite())
 		if err == nil || !bytes.Contains([]byte(err.Error()), []byte("management-clusters/mc1/organizations/acme/")) {
 			t.Fatalf("error = %v", err)
 		}
@@ -240,11 +239,11 @@ func TestClusterRefusals(t *testing.T) {
 
 	t.Run("read errors are returned as they are", func(t *testing.T) {
 		fake := seed(t, withOrg)
-		fake.Fail[forge.OpListFiles] = &forge.AuthError{Op: forge.OpListFiles, Status: 401}
-		if _, err := BuildCluster(context.Background(), fake, cluster(t, true), clusterWrite()); !errors.Is(err, forge.ErrAuth) {
+		fake.Fail[commit.OpListFiles] = &commit.AuthError{Op: commit.OpListFiles, Status: 401}
+		if _, err := BuildCluster(t.Context(), fake, cluster(t, true), clusterWrite()); !errors.Is(err, commit.ErrAuth) {
 			t.Fatalf("BuildCluster error = %v, want ErrAuth", err)
 		}
-		if _, err := RemoveCluster(context.Background(), fake, cluster(t, true)); !errors.Is(err, forge.ErrAuth) {
+		if _, err := RemoveCluster(t.Context(), fake, cluster(t, true)); !errors.Is(err, commit.ErrAuth) {
 			t.Fatalf("RemoveCluster error = %v, want ErrAuth", err)
 		}
 	})

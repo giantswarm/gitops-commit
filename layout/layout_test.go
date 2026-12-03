@@ -2,7 +2,6 @@ package layout
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"maps"
 	"strings"
@@ -13,8 +12,8 @@ import (
 	sopage "github.com/getsops/sops/v3/age"
 	sopsyaml "github.com/getsops/sops/v3/stores/yaml"
 
-	"github.com/giantswarm/gitops-commit/forge"
-	"github.com/giantswarm/gitops-commit/forge/forgetest"
+	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/commit/committest"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/sopsenc"
 )
@@ -97,9 +96,9 @@ func decrypt(t *testing.T, ciphertext []byte, identity *age.X25519Identity) []by
 	return plain
 }
 
-func seed(t *testing.T, files map[string][]byte) *forgetest.Remote {
+func seed(t *testing.T, files map[string][]byte) *committest.Remote {
 	t.Helper()
-	f := forgetest.NewRemote()
+	f := committest.NewRemote()
 	f.AddBranch(repo, "main", files)
 	return f
 }
@@ -121,7 +120,7 @@ func write() map[string][]byte {
 
 func TestBuildCreate(t *testing.T) {
 	fake := seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t), parentPath: []byte(parentKustomization)})
-	plan, err := Build(context.Background(), fake, dir(), write(), nil)
+	plan, err := Build(t.Context(), fake, dir(), write(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,14 +154,14 @@ func TestBuildCreate(t *testing.T) {
 
 func TestBuildRerunChangesNothing(t *testing.T) {
 	base := map[string][]byte{SOPSConfigFile: sopsYAML(t), parentPath: []byte(parentKustomization)}
-	first, err := Build(context.Background(), seed(t, base), dir(), write(), nil)
+	first, err := Build(t.Context(), seed(t, base), dir(), write(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for p, c := range first.Change().Files {
 		base[p] = c
 	}
-	again, err := Build(context.Background(), seed(t, base), dir(), write(), nil)
+	again, err := Build(t.Context(), seed(t, base), dir(), write(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,14 +177,14 @@ func TestBuildRerunChangesNothing(t *testing.T) {
 
 func TestBuildRemoveLast(t *testing.T) {
 	base := map[string][]byte{SOPSConfigFile: sopsYAML(t), parentPath: []byte(parentKustomization)}
-	first, err := Build(context.Background(), seed(t, base), dir(), write(), nil)
+	first, err := Build(t.Context(), seed(t, base), dir(), write(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for p, c := range first.Change().Files {
 		base[p] = c
 	}
-	plan, err := Build(context.Background(), seed(t, base), dir(), nil, []string{plainFile, encFile, plainFile, "clusters/org-acme/model-manager/gone.yaml"})
+	plan, err := Build(t.Context(), seed(t, base), dir(), nil, []string{plainFile, encFile, plainFile, "clusters/org-acme/model-manager/gone.yaml"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,14 +199,14 @@ func TestBuildRemoveLast(t *testing.T) {
 
 func TestBuildRemoveOneKeepsDirectory(t *testing.T) {
 	base := map[string][]byte{SOPSConfigFile: sopsYAML(t)}
-	first, err := Build(context.Background(), seed(t, base), dir(), write(), nil)
+	first, err := Build(t.Context(), seed(t, base), dir(), write(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for p, c := range first.Change().Files {
 		base[p] = c
 	}
-	plan, err := Build(context.Background(), seed(t, base), dir(), nil, []string{plainFile})
+	plan, err := Build(t.Context(), seed(t, base), dir(), nil, []string{plainFile})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +221,7 @@ func TestBuildRemoveOneKeepsDirectory(t *testing.T) {
 
 func TestBuildSecretByDirectory(t *testing.T) {
 	p := "clusters/org-acme/model-manager/secrets/token.yaml"
-	plan, err := Build(context.Background(), seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t)}), dir(), map[string][]byte{p: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: token\nstringData:\n  token: t0p\n")}, nil)
+	plan, err := Build(t.Context(), seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t)}), dir(), map[string][]byte{p: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: token\nstringData:\n  token: t0p\n")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +237,7 @@ func TestBuildRefusesSecretWithoutRecipients(t *testing.T) {
 		"no rule covers": {SOPSConfigFile: []byte("creation_rules:\n  - age: age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq\n    path_regex: other/.*\n")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Build(context.Background(), seed(t, base), dir(), write(), nil)
+			_, err := Build(t.Context(), seed(t, base), dir(), write(), nil)
 			var se *SecretError
 			if !errors.As(err, &se) || len(se.Paths) != 1 || se.Paths[0] != encFile {
 				t.Fatalf("err = %v, want a SecretError naming %s", err, encFile)
@@ -249,20 +248,20 @@ func TestBuildRefusesSecretWithoutRecipients(t *testing.T) {
 
 func TestBuildRefusesPathsOutsideTheDirectory(t *testing.T) {
 	for _, p := range []string{"clusters/org-acme/other.yaml", "clusters/org-acme/model-manager/../x.yaml", dirKustomization} {
-		if _, err := Build(context.Background(), seed(t, nil), dir(), map[string][]byte{p: []byte("x: 1\n")}, nil); err == nil {
+		if _, err := Build(t.Context(), seed(t, nil), dir(), map[string][]byte{p: []byte("x: 1\n")}, nil); err == nil {
 			t.Errorf("%s accepted", p)
 		}
 	}
-	if _, err := Build(context.Background(), seed(t, nil), Directory{Location: dir().Location, Name: "a/b"}, nil, nil); err == nil {
+	if _, err := Build(t.Context(), seed(t, nil), Directory{Location: dir().Location, Name: "a/b"}, nil, nil); err == nil {
 		t.Error("a directory name of two segments accepted")
 	}
 }
 
 func TestBuildReturnsTheRemotesRefusal(t *testing.T) {
 	fake := seed(t, nil)
-	fake.Fail[forge.OpReadFile] = &forge.AuthError{Op: forge.OpReadFile, Status: 403}
-	_, err := Build(context.Background(), fake, dir(), write(), nil)
-	if !errors.Is(err, forge.ErrAuth) {
+	fake.Fail[commit.OpReadFile] = &commit.AuthError{Op: commit.OpReadFile, Status: 403}
+	_, err := Build(t.Context(), fake, dir(), write(), nil)
+	if !errors.Is(err, commit.ErrAuth) {
 		t.Fatalf("err = %v, want ErrAuth", err)
 	}
 }
@@ -317,7 +316,7 @@ func replacingWrite() map[string][]byte {
 func landed(t *testing.T, sops []byte) map[string][]byte {
 	t.Helper()
 	base := map[string][]byte{SOPSConfigFile: sops, parentPath: []byte(parentKustomization)}
-	first, err := Build(context.Background(), seed(t, base), dir(), write(), nil)
+	first, err := Build(t.Context(), seed(t, base), dir(), write(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +330,7 @@ func TestBuildReplaceSecretLandsTheNewEncryptedContent(t *testing.T) {
 	cfg, identity := sopsYAMLWithIdentity(t, "clusters/.*(secret|credential|secrets/).*")
 	base := landed(t, cfg)
 	fake := seed(t, base)
-	plan, err := Build(context.Background(), fake, dir(), replacingWrite(), nil, ReplaceSecrets(encFile))
+	plan, err := Build(t.Context(), fake, dir(), replacingWrite(), nil, ReplaceSecrets(encFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +343,7 @@ func TestBuildReplaceSecretLandsTheNewEncryptedContent(t *testing.T) {
 		}
 	}
 	// The Fake lands the replacement like any other change.
-	prs, err := forge.Open(context.Background(), fake, forge.Request{Branch: "replace-qwen", Title: "Replace qwen's key"}, []forge.Change{plan.Change()})
+	prs, err := commit.Open(t.Context(), fake, commit.Request{Branch: "replace-qwen", Title: "Replace qwen's key"}, []commit.Change{plan.Change()})
 	if err != nil || len(prs) != 1 {
 		t.Fatalf("Open = %v, %v", prs, err)
 	}
@@ -371,7 +370,7 @@ func TestBuildReplaceSecretLandsTheNewEncryptedContent(t *testing.T) {
 
 func TestBuildWithoutReplaceLeavesAnExistingSecret(t *testing.T) {
 	base := landed(t, sopsYAML(t))
-	plan, err := Build(context.Background(), seed(t, base), dir(), replacingWrite(), nil)
+	plan, err := Build(t.Context(), seed(t, base), dir(), replacingWrite(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +385,7 @@ func TestBuildWithoutReplaceLeavesAnExistingSecret(t *testing.T) {
 func TestBuildReplaceRefusesASecretWithoutARule(t *testing.T) {
 	base := landed(t, sopsYAML(t))
 	base[SOPSConfigFile] = sopsYAMLFor(t, "other/.*")
-	_, err := Build(context.Background(), seed(t, base), dir(), replacingWrite(), nil, ReplaceSecrets(encFile))
+	_, err := Build(t.Context(), seed(t, base), dir(), replacingWrite(), nil, ReplaceSecrets(encFile))
 	var se *SecretError
 	if !errors.As(err, &se) || len(se.Paths) != 1 || se.Paths[0] != encFile {
 		t.Fatalf("err = %v, want a SecretError naming %s", err, encFile)
@@ -398,14 +397,14 @@ func TestBuildReplaceRefusesASecretWithoutARule(t *testing.T) {
 
 func TestBuildReplaceRefusesAPathNotWritten(t *testing.T) {
 	base := landed(t, sopsYAML(t))
-	if _, err := Build(context.Background(), seed(t, base), dir(), map[string][]byte{plainFile: write()[plainFile]}, nil, ReplaceSecrets(encFile)); err == nil {
+	if _, err := Build(t.Context(), seed(t, base), dir(), map[string][]byte{plainFile: write()[plainFile]}, nil, ReplaceSecrets(encFile)); err == nil {
 		t.Error("a replaced path that is not written accepted")
 	}
 }
 
 func TestBuildReplaceRefusesAPlainFile(t *testing.T) {
 	base := landed(t, sopsYAML(t))
-	if _, err := Build(context.Background(), seed(t, base), dir(), replacingWrite(), nil, ReplaceSecrets(plainFile)); err == nil {
+	if _, err := Build(t.Context(), seed(t, base), dir(), replacingWrite(), nil, ReplaceSecrets(plainFile)); err == nil {
 		t.Error("a replaced path that is not a secret file accepted")
 	}
 }
@@ -422,7 +421,7 @@ func TestBuildRefusesAnotherObjectAtASecretPath(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t), parentPath: []byte(parentKustomization)})
-			_, err := Build(context.Background(), fake, dir(), written, nil)
+			_, err := Build(t.Context(), fake, dir(), written, nil)
 			if !errors.Is(err, ErrNotSecret) {
 				t.Fatalf("err = %v, want ErrNotSecret", err)
 			}

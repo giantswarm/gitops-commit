@@ -11,7 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/provenance"
 )
 
@@ -47,8 +47,8 @@ var (
 // ClusterReader is what a cluster's plan reads of the base branch: files,
 // and the files under a directory.
 type ClusterReader interface {
-	forge.Reader
-	forge.Lister
+	commit.Reader
+	commit.Lister
 }
 
 // Cluster is a new workload cluster's place in the repository that owns its

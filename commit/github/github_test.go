@@ -1,7 +1,6 @@
 package github
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/forge"
+	commit "github.com/giantswarm/gitops-commit/internal/commitmodel"
 )
 
 // refusing is a GitHub that answers every request with the given status.
@@ -35,12 +34,12 @@ func TestGitHubRefusedTokenIsErrAuthWithTheStatus(t *testing.T) {
 	_, req, changes := fixture(t)
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		gh := refusing(t, status)
-		prs, err := forge.Open(context.Background(), gh, req, changes)
-		var auth *forge.AuthError
-		if !errors.Is(err, forge.ErrAuth) || !errors.As(err, &auth) {
+		prs, err := commit.Open(t.Context(), gh, req, changes)
+		var auth *commit.AuthError
+		if !errors.Is(err, commit.ErrAuth) || !errors.As(err, &auth) {
 			t.Fatalf("%d: want ErrAuth, got %v", status, err)
 		}
-		if auth.Status != status || auth.Op != forge.OpCreateBranch {
+		if auth.Status != status || auth.Op != commit.OpCreateBranch {
 			t.Errorf("%d: auth error carries %+v", status, auth)
 		}
 		if len(prs) != 0 {
@@ -49,8 +48,8 @@ func TestGitHubRefusedTokenIsErrAuthWithTheStatus(t *testing.T) {
 		if strings.Contains(err.Error(), "the-persons-value") {
 			t.Errorf("%d: the error carries the token: %v", status, err)
 		}
-		pr := forge.PullRequest{Repository: repoA, Number: 1, HeadSHA: "abc"}
-		if err := forge.Merge(context.Background(), gh, pr, true); !errors.Is(err, forge.ErrAuth) {
+		pr := commit.PullRequest{Repository: repoA, Number: 1, HeadSHA: "abc"}
+		if err := commit.Merge(t.Context(), gh, pr, true); !errors.Is(err, commit.ErrAuth) {
 			t.Errorf("%d: merge: want ErrAuth, got %v", status, err)
 		}
 	}
@@ -59,17 +58,17 @@ func TestGitHubRefusedTokenIsErrAuthWithTheStatus(t *testing.T) {
 func TestGitHubOtherStatusesAreOrdinaryErrors(t *testing.T) {
 	_, req, changes := fixture(t)
 	gh := refusing(t, http.StatusNotFound)
-	_, err := forge.Open(context.Background(), gh, req, changes)
-	if err == nil || errors.Is(err, forge.ErrAuth) {
+	_, err := commit.Open(t.Context(), gh, req, changes)
+	if err == nil || errors.Is(err, commit.ErrAuth) {
 		t.Errorf("404: want an ordinary error naming the operation, got %v", err)
 	}
-	if !strings.HasPrefix(err.Error(), forge.OpCreateBranch+": ") {
+	if !strings.HasPrefix(err.Error(), commit.OpCreateBranch+": ") {
 		t.Errorf("404: error does not name the operation: %v", err)
 	}
 }
 
 func TestNewWithoutTokenIsErrAuth(t *testing.T) {
-	if _, err := New(""); !errors.Is(err, forge.ErrAuth) {
+	if _, err := New(""); !errors.Is(err, commit.ErrAuth) {
 		t.Errorf("want ErrAuth, got %v", err)
 	}
 }
@@ -98,23 +97,23 @@ func writeJSON(t *testing.T, w http.ResponseWriter, v any) {
 
 func TestGitHubRefusedTokenOnEveryPullRequestSeam(t *testing.T) {
 	gh := refusing(t, http.StatusForbidden)
-	ctx := context.Background()
-	pr := forge.PullRequest{Repository: repoA, Number: 7, Head: featureBranch, HeadSHA: "abc"}
+	ctx := t.Context()
+	pr := commit.PullRequest{Repository: repoA, Number: 7, Head: featureBranch, HeadSHA: "abc"}
 	_, _, findErr := gh.FindPullRequest(ctx, repoA, featureBranch)
 	_, draftErr := gh.OpenDraftPullRequest(ctx, repoA, featureBranch, mainBranch, "t", "b")
 	_, revertErr := gh.Revert(ctx, pr, "b", nil)
 	_, mergedFilesErr := gh.MergedFiles(ctx, pr)
 	_, prefixErr := gh.FindPullRequestsByPrefix(ctx, repoA, featureBranch)
 	for op, err := range map[string]error{
-		forge.OpFindPullRequest: findErr,
-		forge.OpFindByPrefix:    prefixErr,
-		forge.OpOpenPullRequest: draftErr,
-		forge.OpEnableAutoMerge: gh.EnableAutoMerge(ctx, pr),
-		forge.OpClose:           gh.Close(ctx, pr, true),
-		forge.OpRevert:          revertErr,
-		forge.OpMergedFiles:     mergedFilesErr,
+		commit.OpFindPullRequest: findErr,
+		commit.OpFindByPrefix:    prefixErr,
+		commit.OpOpenPullRequest: draftErr,
+		commit.OpEnableAutoMerge: gh.EnableAutoMerge(ctx, pr),
+		commit.OpClose:           gh.Close(ctx, pr, true),
+		commit.OpRevert:          revertErr,
+		commit.OpMergedFiles:     mergedFilesErr,
 	} {
-		var auth *forge.AuthError
+		var auth *commit.AuthError
 		if !errors.As(err, &auth) || auth.Op != op || auth.Status != http.StatusForbidden {
 			t.Errorf("%s: want AuthError for the operation, got %v", op, err)
 		}
@@ -143,15 +142,15 @@ func TestGitHubEnableAutoMergeSendsTheMutationWithTheRepositorysMethod(t *testin
 		}
 		writeJSON(t, w, map[string]any{"data": map[string]any{}, "errors": graphqlErrors})
 	})
-	pr := forge.PullRequest{Repository: repoA, Number: 7}
-	if err := gh.EnableAutoMerge(context.Background(), pr); err != nil {
+	pr := commit.PullRequest{Repository: repoA, Number: 7}
+	if err := gh.EnableAutoMerge(t.Context(), pr); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(got.Query, "enablePullRequestAutoMerge") || got.Variables["id"] != "PR_node" || got.Variables["method"] != "REBASE" {
 		t.Errorf("mutation sent: %+v", got)
 	}
 	graphqlErrors = []map[string]any{{messageKey: "Pull request is not in the correct state"}}
-	if err := gh.EnableAutoMerge(context.Background(), pr); err == nil || !strings.Contains(err.Error(), "correct state") {
+	if err := gh.EnableAutoMerge(t.Context(), pr); err == nil || !strings.Contains(err.Error(), "correct state") {
 		t.Errorf("GraphQL errors are not surfaced: %v", err)
 	}
 }
@@ -165,13 +164,13 @@ func TestGitHubCloseLeavesAClosedPullRequestAlone(t *testing.T) {
 		}
 		writeJSON(t, w, map[string]any{numberKey: 7, "state": "closed", headKey: map[string]any{"ref": featureBranch}})
 	})
-	if err := gh.Close(context.Background(), forge.PullRequest{Repository: repoA, Number: 7}, true); err != nil || edits != 0 {
+	if err := gh.Close(t.Context(), commit.PullRequest{Repository: repoA, Number: 7}, true); err != nil || edits != 0 {
 		t.Errorf("closing a closed pull request: err=%v edits=%d", err, edits)
 	}
 }
 
 func TestNewGitHubWithClientAddsNoCredentialOfItsOwn(t *testing.T) {
-	if _, err := NewWithClient(nil); !errors.Is(err, forge.ErrAuth) {
+	if _, err := NewWithClient(nil); !errors.Is(err, commit.ErrAuth) {
 		t.Errorf("nil client: want ErrAuth, got %v", err)
 	}
 	var authorization string
@@ -187,7 +186,7 @@ func TestNewGitHubWithClientAddsNoCredentialOfItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := gh.FindPullRequest(context.Background(), repoA, featureBranch); err != nil || found {
+	if _, found, err := gh.FindPullRequest(t.Context(), repoA, featureBranch); err != nil || found {
 		t.Fatalf("find: found=%v err=%v", found, err)
 	}
 	if authorization != "Bearer minted-by-the-callers-transport" {
@@ -214,7 +213,7 @@ func TestGitHubApproveSubmitsAnApprovingReviewOnTheHead(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
 		writeJSON(t, w, map[string]any{"id": 1, "state": "APPROVED"})
 	})
-	if err := gh.Approve(context.Background(), forge.PullRequest{Repository: repoA, Number: 7, HeadSHA: "abc123"}, "approved by the team"); err != nil {
+	if err := gh.Approve(t.Context(), commit.PullRequest{Repository: repoA, Number: 7, HeadSHA: "abc123"}, "approved by the team"); err != nil {
 		t.Fatal(err)
 	}
 	if got["event"] != "APPROVE" || got["body"] != "approved by the team" || got["commit_id"] != "abc123" {
@@ -228,10 +227,10 @@ func TestGitHubApproveRefusedIsAnAuthError(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		writeJSON(t, w, map[string]any{messageKey: "Resource not accessible by integration"})
 	})
-	err := gh.Approve(context.Background(), forge.PullRequest{Repository: repoA, Number: 7}, "x")
-	var auth *forge.AuthError
-	if !errors.As(err, &auth) || auth.Op != forge.OpApprove || auth.Status != http.StatusForbidden {
-		t.Errorf("want AuthError{%s, 403}, got %v", forge.OpApprove, err)
+	err := gh.Approve(t.Context(), commit.PullRequest{Repository: repoA, Number: 7}, "x")
+	var auth *commit.AuthError
+	if !errors.As(err, &auth) || auth.Op != commit.OpApprove || auth.Status != http.StatusForbidden {
+		t.Errorf("want AuthError{%s, 403}, got %v", commit.OpApprove, err)
 	}
 }
 
@@ -275,7 +274,7 @@ func TestGitHubCommitRemovesAPathWhoseContentIsNil(t *testing.T) {
 	mux.HandleFunc("/api/v3/repos/acme/management-clusters/git/refs/heads/remove-pool", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{refKey: "refs/heads/remove-pool", objectKey: map[string]any{shaKey: "commit1"}})
 	})
-	err := gh.Commit(context.Background(), repoA, "remove-pool", "remove the pool", map[string][]byte{
+	err := gh.Commit(t.Context(), repoA, "remove-pool", "remove the pool", map[string][]byte{
 		kustomizationPath: []byte("resources: []"),
 		poolPath:          nil,
 		"a/gone.yaml":     nil,
@@ -338,7 +337,7 @@ func TestGitHubCreateBranchBringsAnExistingBranchUpToDate(t *testing.T) {
 		}
 		writeJSON(t, w, []map[string]any{{numberKey: 7, "html_url": "https://github.example/acme/management-clusters/pull/7", headKey: map[string]any{refKey: featureBranch, shaKey: "old"}, baseKey: map[string]any{refKey: mainBranch}}})
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := gh.CreateBranch(ctx, repoA, featureBranch, mainBranch); err != nil || merges != 0 {
 		t.Fatalf("new branch: err=%v merges=%d", err, merges)
 	}
@@ -355,7 +354,7 @@ func TestGitHubCreateBranchBringsAnExistingBranchUpToDate(t *testing.T) {
 	}
 	mergeStatus = http.StatusConflict
 	err := gh.CreateBranch(ctx, repoA, featureBranch, mainBranch)
-	if !errors.Is(err, forge.ErrStaleBranch) || !strings.Contains(err.Error(), "acme/management-clusters@feature") || !strings.Contains(err.Error(), "/pull/7") {
+	if !errors.Is(err, commit.ErrStaleBranch) || !strings.Contains(err.Error(), "acme/management-clusters@feature") || !strings.Contains(err.Error(), "/pull/7") {
 		t.Errorf("conflict: want ErrStaleBranch naming the branch and its pull request, got %v", err)
 	}
 }
@@ -443,8 +442,8 @@ func TestGitHubRevertOntoAnExistingRevertBranch(t *testing.T) {
 		writeJSON(t, w, []map[string]any{{numberKey: 2, "html_url": "https://github.example/acme/management-clusters/pull/2",
 			headKey: map[string]any{refKey: branch, shaKey: revertCommit}, baseKey: map[string]any{refKey: mainBranch}}})
 	})
-	ctx := context.Background()
-	pr := forge.PullRequest{Repository: repoA, Number: 1}
+	ctx := t.Context()
+	pr := commit.PullRequest{Repository: repoA, Number: 1}
 	revert, err := gh.Revert(ctx, pr, "again", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -460,7 +459,7 @@ func TestGitHubRevertOntoAnExistingRevertBranch(t *testing.T) {
 	}
 	mergeStatus, update = http.StatusConflict, nil
 	_, err = gh.Revert(ctx, pr, "again", nil)
-	if !errors.Is(err, forge.ErrStaleBranch) || !strings.HasPrefix(err.Error(), forge.OpRevert+": ") || !strings.Contains(err.Error(), "acme/management-clusters@"+branch) || !strings.Contains(err.Error(), "/pull/2") {
+	if !errors.Is(err, commit.ErrStaleBranch) || !strings.HasPrefix(err.Error(), commit.OpRevert+": ") || !strings.Contains(err.Error(), "acme/management-clusters@"+branch) || !strings.Contains(err.Error(), "/pull/2") {
 		t.Errorf("conflict: want ErrStaleBranch naming the revert branch and its pull request, got %v", err)
 	}
 	if update != nil {
@@ -482,15 +481,15 @@ func TestGitHubReadFileReadsTheBlobAndAnswersNotFound(t *testing.T) {
 	mux.HandleFunc("/api/v3/repos/acme/management-clusters/contents/missing.yaml", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	got, err := gh.ReadFile(ctx, repoA, mainBranch, kustomizationPath)
 	if err != nil || string(got) != "resources: [pool.yaml]" {
 		t.Fatalf("ReadFile = %q, %v", got, err)
 	}
-	if _, err := gh.ReadFile(ctx, repoA, mainBranch, "missing.yaml"); !errors.Is(err, forge.ErrFileNotFound) {
+	if _, err := gh.ReadFile(ctx, repoA, mainBranch, "missing.yaml"); !errors.Is(err, commit.ErrFileNotFound) {
 		t.Errorf("missing: want ErrFileNotFound, got %v", err)
 	}
-	if _, err := refusing(t, http.StatusUnauthorized).ReadFile(ctx, repoA, mainBranch, "x"); !errors.Is(err, forge.ErrAuth) {
+	if _, err := refusing(t, http.StatusUnauthorized).ReadFile(ctx, repoA, mainBranch, "x"); !errors.Is(err, commit.ErrAuth) {
 		t.Errorf("refused: want ErrAuth, got %v", err)
 	}
 }
@@ -509,7 +508,7 @@ func TestGitHubListFilesListsTheDirectoryFromTheRecursiveTree(t *testing.T) {
 			{pathKey: "ab/z.yaml", typeKey: blobType},
 		}})
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	got, err := gh.ListFiles(ctx, repoA, mainBranch, "a")
 	if err != nil || strings.Join(got, ",") != "a/b/y.yaml,a/x.yaml" {
 		t.Fatalf("ListFiles = %q, %v", got, err)
@@ -517,7 +516,7 @@ func TestGitHubListFilesListsTheDirectoryFromTheRecursiveTree(t *testing.T) {
 	if got, err := gh.ListFiles(ctx, repoA, mainBranch, "missing"); err != nil || len(got) != 0 {
 		t.Errorf("missing directory = %q, %v", got, err)
 	}
-	if _, err := refusing(t, http.StatusForbidden).ListFiles(ctx, repoA, mainBranch, "a"); !errors.Is(err, forge.ErrAuth) {
+	if _, err := refusing(t, http.StatusForbidden).ListFiles(ctx, repoA, mainBranch, "a"); !errors.Is(err, commit.ErrAuth) {
 		t.Errorf("refused: want ErrAuth, got %v", err)
 	}
 }
@@ -548,7 +547,7 @@ func TestGitHubReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 	mux.HandleFunc("GET "+repoPath+"/git/trees/", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	sha, err := gh.Head(ctx, repoA, mainBranch)
 	if err != nil || sha != head {
 		t.Fatalf("Head = %q, %v", sha, err)
@@ -561,16 +560,16 @@ func TestGitHubReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 	if err != nil || string(got) != "resources: []" {
 		t.Fatalf("ReadFile at the SHA = %q, %v", got, err)
 	}
-	if _, err := gh.ReadFile(ctx, repoA, missing, kustomizationPath); !errors.Is(err, forge.ErrFileNotFound) {
+	if _, err := gh.ReadFile(ctx, repoA, missing, kustomizationPath); !errors.Is(err, commit.ErrFileNotFound) {
 		t.Errorf("ReadFile at a missing commit: want ErrFileNotFound, got %v", err)
 	}
-	if _, err := gh.ListFiles(ctx, repoA, missing, "a"); !errors.Is(err, forge.ErrFileNotFound) {
+	if _, err := gh.ListFiles(ctx, repoA, missing, "a"); !errors.Is(err, commit.ErrFileNotFound) {
 		t.Errorf("ListFiles at a missing commit: want ErrFileNotFound, got %v", err)
 	}
-	if _, err := gh.ListFiles(ctx, repoA, "gone", "a"); err == nil || errors.Is(err, forge.ErrFileNotFound) {
+	if _, err := gh.ListFiles(ctx, repoA, "gone", "a"); err == nil || errors.Is(err, commit.ErrFileNotFound) {
 		t.Errorf("ListFiles at a missing branch: want the error it gave before, got %v", err)
 	}
-	if _, err := refusing(t, http.StatusUnauthorized).Head(ctx, repoA, mainBranch); !errors.Is(err, forge.ErrAuth) {
+	if _, err := refusing(t, http.StatusUnauthorized).Head(ctx, repoA, mainBranch); !errors.Is(err, commit.ErrAuth) {
 		t.Errorf("Head refused: want ErrAuth, got %v", err)
 	}
 }
@@ -580,7 +579,7 @@ func TestGitHubListFilesRefusesATruncatedTree(t *testing.T) {
 	mux.HandleFunc("/api/v3/repos/acme/management-clusters/git/trees/main", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{shaKey: treeSHA, "truncated": true, treeKey: []map[string]any{{pathKey: "a/x.yaml", typeKey: blobType}}})
 	})
-	if _, err := gh.ListFiles(context.Background(), repoA, mainBranch, "a"); err == nil {
+	if _, err := gh.ListFiles(t.Context(), repoA, mainBranch, "a"); err == nil {
 		t.Fatal("truncated tree: want error")
 	}
 }
@@ -620,18 +619,18 @@ func TestGitHubMergedFilesListsEveryPageWithItsKind(t *testing.T) {
 			{filenameKey: "e.yaml", statusKey: "unchanged"},
 		},
 	)
-	var lister forge.MergedFilesLister = gh
-	got, err := lister.MergedFiles(context.Background(), forge.PullRequest{Repository: repoA, Number: 7})
+	var lister commit.MergedFilesLister = gh
+	got, err := lister.MergedFiles(t.Context(), commit.PullRequest{Repository: repoA, Number: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []forge.FileChange{
-		{Path: oneFile, Kind: forge.FileModified},
-		{Path: addedFile, Kind: forge.FileAdded},
-		{Path: "c.yaml", Kind: forge.FileAdded},
-		{Path: "d.sh", Kind: forge.FileModified},
-		{Path: "organizations/acme.yaml", Kind: forge.FileRemoved},
-		{Path: "z/moved.yaml", Kind: forge.FileRenamed, PreviousPath: "moved.yaml"},
+	want := []commit.FileChange{
+		{Path: oneFile, Kind: commit.FileModified},
+		{Path: addedFile, Kind: commit.FileAdded},
+		{Path: "c.yaml", Kind: commit.FileAdded},
+		{Path: "d.sh", Kind: commit.FileModified},
+		{Path: "organizations/acme.yaml", Kind: commit.FileRemoved},
+		{Path: "z/moved.yaml", Kind: commit.FileRenamed, PreviousPath: "moved.yaml"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("MergedFiles = %+v, want %+v", got, want)
@@ -639,10 +638,10 @@ func TestGitHubMergedFilesListsEveryPageWithItsKind(t *testing.T) {
 }
 
 func TestGitHubMergedFilesRefusesWhatItCannotListWhole(t *testing.T) {
-	ctx := context.Background()
-	pr := forge.PullRequest{Repository: repoA, Number: 7}
+	ctx := t.Context()
+	pr := commit.PullRequest{Repository: repoA, Number: 7}
 	one := []map[string]any{{filenameKey: oneFile, statusKey: "modified"}}
-	if _, err := mergedPullRequest(t, false, 1, one).MergedFiles(ctx, pr); !errors.Is(err, forge.ErrNotMerged) {
+	if _, err := mergedPullRequest(t, false, 1, one).MergedFiles(ctx, pr); !errors.Is(err, commit.ErrNotMerged) {
 		t.Errorf("not merged: want ErrNotMerged, got %v", err)
 	}
 	if _, err := mergedPullRequest(t, true, 3001, one).MergedFiles(ctx, pr); err == nil || !strings.Contains(err.Error(), "1 of 3001") {
@@ -699,22 +698,22 @@ func TestGitHubFindPullRequestsByPrefixReadsEveryPageAndKeepsTheRepositorysOwn(t
 		}
 		writeJSON(t, w, listed[start:end])
 	})
-	var finder forge.PrefixFinder = gh
-	got, err := finder.FindPullRequestsByPrefix(context.Background(), repoA, prefix)
+	var finder commit.PrefixFinder = gh
+	got, err := finder.FindPullRequestsByPrefix(t.Context(), repoA, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []forge.PullRequest{
+	want := []commit.PullRequest{
 		{Repository: repoA, Number: 3, Head: prefix + "u3", Base: mainBranch, HeadSHA: "sha3"},
 		{Repository: repoA, Number: 9, Head: prefix + "z9", Base: mainBranch, HeadSHA: "sha9"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("FindPullRequestsByPrefix = %+v, want %+v", got, want)
 	}
-	if got, err := finder.FindPullRequestsByPrefix(context.Background(), repoA, "nobody-"); err != nil || len(got) != 0 {
+	if got, err := finder.FindPullRequestsByPrefix(t.Context(), repoA, "nobody-"); err != nil || len(got) != 0 {
 		t.Errorf("no match: got %+v err=%v", got, err)
 	}
-	if _, err := finder.FindPullRequestsByPrefix(context.Background(), repoA, ""); !errors.Is(err, forge.ErrInvalidRequest) {
+	if _, err := finder.FindPullRequestsByPrefix(t.Context(), repoA, ""); !errors.Is(err, commit.ErrInvalidRequest) {
 		t.Errorf("empty prefix: want ErrInvalidRequest, got %v", err)
 	}
 }

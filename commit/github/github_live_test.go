@@ -1,7 +1,6 @@
 package github
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
 	"net/http"
@@ -9,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/giantswarm/gitops-commit/forge"
+	commit "github.com/giantswarm/gitops-commit/internal/commitmodel"
 )
 
 // TestLiveCreateBranchOnAStaleBranch reproduces a branch left behind its base
@@ -28,12 +27,12 @@ func TestLiveCreateBranchOnAStaleBranch(t *testing.T) {
 	if !ok {
 		t.Fatalf("GITOPS_COMMIT_LIVE_REPO = %q, want owner/name", target)
 	}
-	repo := forge.Repository{Owner: owner, Name: name}
+	repo := commit.Repository{Owner: owner, Name: name}
 	gh, err := New(token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	settings, _, err := gh.gh.Repositories.Get(ctx, owner, name)
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +90,7 @@ func TestLiveCreateBranchOnAStaleBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = gh.CreateBranch(ctx, repo, stale, base)
-	if !errors.Is(err, forge.ErrStaleBranch) || !strings.Contains(err.Error(), target+"@"+stale) {
+	if !errors.Is(err, commit.ErrStaleBranch) || !strings.Contains(err.Error(), target+"@"+stale) {
 		t.Errorf("conflict: want ErrStaleBranch naming %s, got %v", stale, err)
 	}
 	after, _, getErr := gh.gh.Git.GetRef(ctx, owner, name, headsPrefix+stale)
@@ -121,12 +120,12 @@ func TestLiveRevertOntoAnExistingRevertBranch(t *testing.T) {
 	if !ok {
 		t.Fatalf("GITOPS_COMMIT_LIVE_REPO = %q, want owner/name", target)
 	}
-	repo := forge.Repository{Owner: owner, Name: name}
+	repo := commit.Repository{Owner: owner, Name: name}
 	gh, err := New(token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	settings, _, err := gh.gh.Repositories.Get(ctx, owner, name)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +133,7 @@ func TestLiveRevertOntoAnExistingRevertBranch(t *testing.T) {
 	prefix := "gitops-commit-live/" + strings.ToLower(rand.Text()[:8])
 	base, feature := prefix+"/base", prefix+"/feature"
 	file := prefix + "/a.yaml"
-	var revert forge.PullRequest
+	var revert commit.PullRequest
 	t.Cleanup(func() {
 		if revert.Number != 0 {
 			if err := gh.Close(ctx, revert, true); err != nil {
@@ -165,7 +164,7 @@ func TestLiveRevertOntoAnExistingRevertBranch(t *testing.T) {
 	}
 	// The merged scratch pull request also checks MergedFiles against the
 	// real endpoint and its status strings, without a second merge.
-	if files, err := gh.MergedFiles(ctx, merged); err != nil || len(files) != 1 || files[0] != (forge.FileChange{Path: file, Kind: forge.FileAdded}) {
+	if files, err := gh.MergedFiles(ctx, merged); err != nil || len(files) != 1 || files[0] != (commit.FileChange{Path: file, Kind: commit.FileAdded}) {
 		t.Errorf("MergedFiles = %+v, %v; want %s added", files, err, file)
 	}
 	if revert, err = gh.Revert(ctx, merged, "the first revert", nil); err != nil {
@@ -195,7 +194,7 @@ func TestLiveRevertOntoAnExistingRevertBranch(t *testing.T) {
 	if onBase.GetBehindBy() != 0 || onFirst.GetBehindBy() != 0 || onFirst.GetAheadBy() != 3 {
 		t.Errorf("%s is %d behind %s and %d behind, %d ahead of the first revert's head, want 0, 0 and 3 (the base's later commit, the merge, the second revert)", again.Head, onBase.GetBehindBy(), base, onFirst.GetBehindBy(), onFirst.GetAheadBy())
 	}
-	if _, err := gh.ReadFile(ctx, repo, again.Head, file); !errors.Is(err, forge.ErrFileNotFound) {
+	if _, err := gh.ReadFile(ctx, repo, again.Head, file); !errors.Is(err, commit.ErrFileNotFound) {
 		t.Errorf("the reverted file is still at the head: %v", err)
 	}
 	// The base changes the reverted file: it no longer merges into the revert
@@ -204,7 +203,7 @@ func TestLiveRevertOntoAnExistingRevertBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = gh.Revert(ctx, merged, "the third revert", nil)
-	if !errors.Is(err, forge.ErrStaleBranch) || !strings.Contains(err.Error(), target+"@"+again.Head) || !strings.Contains(err.Error(), revert.URL) {
+	if !errors.Is(err, commit.ErrStaleBranch) || !strings.Contains(err.Error(), target+"@"+again.Head) || !strings.Contains(err.Error(), revert.URL) {
 		t.Errorf("conflict: want ErrStaleBranch naming %s and %s, got %v", again.Head, revert.URL, err)
 	}
 	after, _, getErr := gh.gh.Git.GetRef(ctx, owner, name, headsPrefix+again.Head)
@@ -231,12 +230,12 @@ func TestLiveReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 	if !ok {
 		t.Fatalf("GITOPS_COMMIT_LIVE_REPO = %q, want owner/name", target)
 	}
-	repo := forge.Repository{Owner: owner, Name: name}
+	repo := commit.Repository{Owner: owner, Name: name}
 	gh, err := New(token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	settings, _, err := gh.gh.Repositories.Get(ctx, owner, name)
 	if err != nil {
 		t.Fatal(err)
@@ -269,10 +268,10 @@ func TestLiveReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 		t.Errorf("ReadFile at %s = %q, %v", sha, got, err)
 	}
 	missing := strings.Repeat("0", 40)
-	if _, err := gh.ListFiles(ctx, repo, missing, dir); !errors.Is(err, forge.ErrFileNotFound) {
+	if _, err := gh.ListFiles(ctx, repo, missing, dir); !errors.Is(err, commit.ErrFileNotFound) {
 		t.Errorf("ListFiles at a missing commit: want ErrFileNotFound, got %v", err)
 	}
-	if _, err := gh.ReadFile(ctx, repo, missing, dir+"/a.yaml"); !errors.Is(err, forge.ErrFileNotFound) {
+	if _, err := gh.ReadFile(ctx, repo, missing, dir+"/a.yaml"); !errors.Is(err, commit.ErrFileNotFound) {
 		t.Errorf("ReadFile at a missing commit: want ErrFileNotFound, got %v", err)
 	}
 }
