@@ -15,24 +15,28 @@ const (
 	appsName      = "apps"
 	kindKey       = "kind"
 	fluxNamespace = "flux-system"
+	metadataKey   = "metadata"
+	nameKey       = "name"
+	namespaceKey  = "namespace"
+	specKey       = "spec"
 )
 
 //nolint:staticcheck // The compatibility contract includes deprecated APIs.
 func TestReleasedResolverPopulatesBothControllerViews(t *testing.T) {
 	kustomization := &unstructured.Unstructured{Object: map[string]any{
 		apiVersionKey: "kustomize.toolkit.fluxcd.io/v1", kindKey: "Kustomization",
-		"metadata": map[string]any{"name": appsName, "namespace": fluxNamespace},
-		"spec":     map[string]any{"prune": true, "path": "./apps", "sourceRef": map[string]any{kindKey: "GitRepository", "name": appsName}},
-		"status":   map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "team_settings__ConfigMap"}}}},
+		metadataKey: map[string]any{nameKey: appsName, namespaceKey: fluxNamespace},
+		specKey:     map[string]any{"prune": true, "path": "./apps", "sourceRef": map[string]any{kindKey: "GitRepository", nameKey: appsName}},
+		"status":    map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "team_settings__ConfigMap"}}}},
 	}}
 	repository := &unstructured.Unstructured{Object: map[string]any{
 		apiVersionKey: "source.toolkit.fluxcd.io/v1", kindKey: "GitRepository",
-		"metadata": map[string]any{"name": appsName, "namespace": fluxNamespace},
-		"spec":     map[string]any{"url": "https://github.com/acme/fleet", "ref": map[string]any{"branch": "main"}},
+		metadataKey: map[string]any{nameKey: appsName, namespaceKey: fluxNamespace},
+		specKey:     map[string]any{"url": "https://github.com/acme/fleet", "ref": map[string]any{"branch": "main"}},
 	}}
 	object := &unstructured.Unstructured{Object: map[string]any{
 		apiVersionKey: "v1", kindKey: "ConfigMap",
-		"metadata": map[string]any{"name": "settings", "namespace": "team", "labels": map[string]any{
+		metadataKey: map[string]any{nameKey: "settings", namespaceKey: "team", "labels": map[string]any{
 			target.LabelName: appsName, target.LabelNamespace: fluxNamespace,
 		}},
 	}}
