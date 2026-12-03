@@ -1,4 +1,4 @@
-package provenance
+package flux
 
 import (
 	"errors"
@@ -13,14 +13,15 @@ const (
 )
 
 // ErrUnknownObject is returned by Add for an object that is neither a Flux
-// Kustomization nor a Flux GitRepository.
+// Kustomization nor a Flux GitRepository, and by KustomizationOf for a
+// controller that is not a Flux Kustomization.
 var ErrUnknownObject = errors.New("not a flux kustomization or git repository")
 
 // Add records one decoded Kubernetes object (the shape of `kubectl get -o
 // json`, or an unstructured object's content) as a Kustomization or
 // GitRepository. Any other apiVersion/kind is an error: the caller hands over
 // the Flux objects it read, nothing else.
-func (f *Flux) Add(obj map[string]any) error {
+func (f *Objects) Add(obj map[string]any) error {
 	apiVersion := stringAt(obj, "apiVersion")
 	group, _, _ := strings.Cut(apiVersion, "/")
 	kind := stringAt(obj, "kind")

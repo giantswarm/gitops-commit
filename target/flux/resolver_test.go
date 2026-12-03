@@ -1,4 +1,4 @@
-package target_test
+package flux_test
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
+	"github.com/giantswarm/gitops-commit/target/flux"
 )
 
 const (
@@ -31,8 +32,8 @@ const (
 
 func fluxLabels(namespace, name string) map[string]any {
 	return map[string]any{
-		target.LabelKustomizeName:      name,
-		target.LabelKustomizeNamespace: namespace,
+		flux.LabelName:      name,
+		flux.LabelNamespace: namespace,
 	}
 }
 
@@ -86,8 +87,8 @@ func gitRepository(namespace, name, url string, ref map[string]any) *unstructure
 
 func client(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		target.KustomizationGVR:                 "KustomizationList",
-		target.GitRepositoryGVR:                 "GitRepositoryList",
+		flux.KustomizationGVR:                   "KustomizationList",
+		flux.GitRepositoryGVR:                   "GitRepositoryList",
 		{Version: "v1", Resource: "namespaces"}: "NamespaceList",
 	}, objs...)
 }
@@ -135,11 +136,11 @@ func workload() *dynamicfake.FakeDynamicClient {
 
 // resolver is NewFlux on c, or NewFluxRemote on c and the workload cluster
 // through kubeConfig when it is set.
-func resolver(c *dynamicfake.FakeDynamicClient, kubeConfig *types.NamespacedName) *target.Flux {
+func resolver(c *dynamicfake.FakeDynamicClient, kubeConfig *types.NamespacedName) *flux.Resolver {
 	if kubeConfig == nil {
-		return target.NewFlux(c)
+		return flux.NewResolver(c)
 	}
-	return target.NewFluxRemote(c, workload(), *kubeConfig)
+	return flux.NewRemoteResolver(c, workload(), *kubeConfig)
 }
 
 // checkErr fails t unless err is want. An ErrNotApplied wanted must not be an
@@ -289,7 +290,7 @@ func TestFluxForObject(t *testing.T) {
 			name:       "on another cluster, a Kustomization that builds from a source other than git gives no target",
 			kubeConfig: workloadSecret,
 			obj:        object("v1", "ConfigMap", teamA, "oci", fluxLabels(fluxNS, remoteOCI)),
-			wantErr:    provenance.ErrNotGit,
+			wantErr:    flux.ErrNotGit,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,8 +303,18 @@ func TestFluxForObject(t *testing.T) {
 			if wantKustomization == "" {
 				wantKustomization = agentsName
 			}
-			if tc.wantErr == nil && (got.Kustomization.Namespace != fluxNS || got.Kustomization.Name != wantKustomization || !got.Kustomization.Prune) {
-				t.Errorf("kustomization = %+v, want %s/%s with prune", got.Kustomization, fluxNS, wantKustomization)
+			if tc.wantErr != nil {
+				return
+			}
+			if c := got.Controller; c.Object == nil || c.Object.GetKind() != "Kustomization" || c.Object.GetNamespace() != fluxNS || c.Object.GetName() != wantKustomization || !c.Prunes {
+				t.Errorf("controller = %+v, want Kustomization %s/%s that prunes", c, fluxNS, wantKustomization)
+			}
+			ks, err := flux.KustomizationOf(got.Controller)
+			if err != nil {
+				t.Fatalf("KustomizationOf: %v", err)
+			}
+			if ks.Namespace != fluxNS || ks.Name != wantKustomization || !ks.Prune || ks.SourceRef.Kind != flux.KindGitRepository {
+				t.Errorf("KustomizationOf = %+v, want %s/%s from a GitRepository with prune", ks, fluxNS, wantKustomization)
 			}
 		})
 	}

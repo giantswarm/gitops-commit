@@ -13,6 +13,8 @@ import (
 
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target"
+	"github.com/giantswarm/gitops-commit/target/flux"
 )
 
 // A new workload cluster lives where a gitops-template repository keeps
@@ -36,13 +38,8 @@ const (
 	WorkloadClustersDirectory = "workload-clusters"
 )
 
-var (
-	// ErrNotReconciled: the Organization carries no Flux Kustomization, so
-	// no repository owns it.
-	ErrNotReconciled = errors.New("not reconciled by a Flux Kustomization")
-	// ErrNoOrganization: the root has no directory for the organization.
-	ErrNoOrganization = errors.New("no organization directory")
-)
+// ErrNoOrganization: the root has no directory for the organization.
+var ErrNoOrganization = errors.New("no organization directory")
 
 // ClusterReader is what a cluster's plan reads of the base branch: files,
 // and the files under a directory.
@@ -59,7 +56,7 @@ type Cluster struct {
 	provenance.Location
 	// Owner is the Organization's Kustomization; the cluster's Kustomization
 	// takes its source, service account, interval, timeout and keys.
-	Owner provenance.Kustomization
+	Owner flux.Kustomization
 	// Installation names the cluster's Kustomization,
 	// <installation>-clusters-<cluster>.
 	Installation string
@@ -67,26 +64,21 @@ type Cluster struct {
 	Name         string
 }
 
-// NewCluster places the cluster name of organization on installation: the
-// Organization is reconciled by the Kustomization ownerNamespace/ownerName
-// (its kustomize.toolkit.fluxcd.io labels) among the Flux objects. An
-// Organization without one is ErrNotReconciled; one whose Kustomization
-// does not build from a GitHub branch is refused with Resolve's error.
-func NewCluster(flux provenance.Flux, ownerNamespace, ownerName, installation, organization, name string) (Cluster, error) {
+// NewCluster places the cluster name of organization on installation, under
+// owner: the target of the Organization object, as a flux.Resolver resolves
+// it. A target whose controller is not a Flux Kustomization is refused with
+// flux.ErrUnknownObject.
+func NewCluster(owner target.Target, installation, organization, name string) (Cluster, error) {
 	for _, s := range []struct{ what, value string }{{"installation", installation}, {"organization", organization}, {"cluster", name}} {
 		if !segment(s.value) {
 			return Cluster{}, fmt.Errorf("layout: %s name %q is not one path segment", s.what, s.value)
 		}
 	}
-	if ownerName == "" {
-		return Cluster{}, fmt.Errorf("organization %s: %w", organization, ErrNotReconciled)
-	}
-	loc, err := flux.Resolve(ownerNamespace, ownerName)
+	ks, err := flux.KustomizationOf(owner.Controller)
 	if err != nil {
 		return Cluster{}, fmt.Errorf("organization %s: %w", organization, err)
 	}
-	owner, _ := flux.FindKustomization(ownerNamespace, ownerName)
-	return Cluster{Location: loc, Owner: owner, Installation: installation, Organization: organization, Name: name}, nil
+	return Cluster{Location: owner.Location, Owner: ks, Installation: installation, Organization: organization, Name: name}, nil
 }
 
 // OrganizationPath is the organization's directory, repository-relative.

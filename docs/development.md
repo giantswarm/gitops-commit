@@ -4,23 +4,27 @@
 
 ### `provenance`: resolve GitOps locations
 
-`Flux.Resolve(namespace, name)` follows a Flux Kustomization to its GitRepository and returns the GitHub repository, branch and directory (`spec.path`). `Flux.FindKustomization` returns the Kustomization itself, including its service account, interval, timeout, prune setting and keys. Use `Explicit(repository, branch, directory)` when the caller already knows the location.
-
-The caller supplies the data as typed structs or decoded objects through `Flux.Add`. The package does not contact a cluster.
+`Location` is a directory on a branch of a `Repository`. `ParseRepositoryURL` reads a GitHub repository from a Git URL; `Explicit(repository, branch, directory)` builds a location the caller names, refusing a directory that leaves the repository. Each GitOps tool's resolver builds its locations with these. The package does not contact a cluster.
 
 ### `target`: resolve the commit target of a live object
 
-A `Resolver` answers where a commit goes. `ForObject(ctx, obj)` returns the target of an object read from the cluster: where its file lives. `ForNamespace(ctx, namespace)` returns the target of a new object in a namespace: the directory that applies the Namespace. A `Target` holds the `provenance.Location` and the Flux Kustomization that applies it after the merge. The caller cannot name a repository: an explicit location is `provenance.Explicit`.
+A `Resolver` answers where a commit goes. `ForObject(ctx, obj)` returns the target of an object read from the cluster: where its file lives. `ForNamespace(ctx, namespace)` returns the target of a new object in a namespace: the directory that applies the Namespace. A `Target` holds the `provenance.Location` and its `Controller`: the GitOps object that applies the location after the merge, as the resolver read it, and whether it prunes what leaves the location (a change prunes nothing through a controller that does not). The caller cannot name a repository: an explicit location is `provenance.Explicit`.
 
-Flux is the only implementation. `NewFlux(client)` reads with the Kubernetes dynamic client the caller passes in, normally the person's own, on the cluster Flux runs on; the module holds no Kubernetes credentials. It reads the object's `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels, gets that Kustomization and its GitRepository, and resolves them with `provenance`.
+`target` holds no GitOps tool's code: each tool's resolver lives in its own package. Flux, in `target/flux`, is the only one.
+
+### `target/flux`: resolve Flux targets
+
+`flux.NewResolver(client)` reads with the Kubernetes dynamic client the caller passes in, normally the person's own, on the cluster Flux runs on; the module holds no Kubernetes credentials. It reads the object's `kustomize.toolkit.fluxcd.io/name` and `/namespace` labels, gets that Kustomization and its GitRepository, and resolves them with `provenance`.
 
 Labels can be set by whoever may write an object. An object therefore counts as applied, and its labels as its target, only when the named Kustomization lists the object in `status.inventory`. Forged labels and an object a HelmRelease renders return `ErrNotApplied`, never another target. A Kustomization that is gone, one that has recorded no inventory yet, and an RBAC name with `__` in it (Flux's inventory writes a colon in an RBAC name as `__`, so the id is ambiguous) return `ErrUnconfirmed`, which is an `ErrNotApplied`: a caller that refuses a live write on an object Flux may still apply tells the two apart with `errors.Is`. The object must live on the cluster the client reads: an inventory names no cluster, so a Kustomization with `spec.kubeConfig` (a `secretRef` or a `configMapRef`) returns `ErrNotApplied`. `ForNamespace` applies the same rule to the Namespace object, and returns `ErrTargetNamespace` when the Kustomization sets `spec.targetNamespace` to another namespace. A Kustomization whose source is not a GitRepository on a branch returns the `provenance` error.
 
+`flux.KustomizationOf(t.Controller)` returns the Kustomization's fields: source, path, service account, interval, timeout, prune and decryption keys. `flux.Objects` holds Flux objects a caller read itself: `Add` records decoded objects, `Resolve(namespace, name)` follows a Kustomization to its GitRepository, and `FindKustomization` returns one. `LabelName`, `LabelNamespace`, `KustomizationGVR` and `GitRepositoryGVR` are exported for callers that read Flux objects themselves.
+
 #### Objects on another cluster
 
-`NewFluxRemote(kustomizations, objects, kubeConfig)` resolves objects on another cluster, which Flux, running on the cluster `kustomizations` reads, applies to through a Kustomization's `spec.kubeConfig`. It reads the Kustomization and its GitRepository with `kustomizations`, and the Namespace of `ForNamespace` with `objects`, the caller's client of the objects' cluster. `kubeConfig` names that cluster as the Kustomizations name it: the kubeconfig Secret, by namespace and name.
+`flux.NewRemoteResolver(kustomizations, objects, kubeConfig)` resolves objects on another cluster, which Flux, running on the cluster `kustomizations` reads, applies to through a Kustomization's `spec.kubeConfig`. It reads the Kustomization and its GitRepository with `kustomizations`, and the Namespace of `ForNamespace` with `objects`, the caller's client of the objects' cluster. `kubeConfig` names that cluster as the Kustomizations name it: the kubeconfig Secret, by namespace and name.
 
-An inventory names no cluster. A Kustomization that applies to a third cluster can list an object of the same namespace, name and kind there, so it cannot confirm the labels. A Kustomization therefore counts only when it lives in the Secret's namespace and its `spec.kubeConfig.secretRef.name` is the Secret's name. A Kustomization without `spec.kubeConfig`, or one that names another Secret or a ConfigMap (`spec.kubeConfig.configMapRef`), returns `ErrNotApplied`. The key in the Secret (`secretRef.key`) is not compared. The other rules are those of `NewFlux`: the inventory, `ErrUnconfirmed`, `ErrTargetNamespace` and the `provenance` errors.
+An inventory names no cluster. A Kustomization that applies to a third cluster can list an object of the same namespace, name and kind there, so it cannot confirm the labels. A Kustomization therefore counts only when it lives in the Secret's namespace and its `spec.kubeConfig.secretRef.name` is the Secret's name. A Kustomization without `spec.kubeConfig`, or one that names another Secret or a ConfigMap (`spec.kubeConfig.configMapRef`), returns `ErrNotApplied`. The key in the Secret (`secretRef.key`) is not compared. The other rules are those of `flux.NewResolver`: the inventory, `ErrUnconfirmed`, `ErrTargetNamespace` and the `provenance` errors.
 
 ### `sopsenc`: encrypt and generate secrets
 
@@ -82,7 +86,7 @@ Both the writer's and parent's kustomization files are edited as YAML nodes to p
 
 #### Workload clusters
 
-`NewCluster` creates a `Cluster` from the Flux Kustomization that reconciles its Organization. `BuildCluster` follows the gitops-template layout:
+`NewCluster(owner, installation, organization, name)` creates a `Cluster` under `owner`, the target of the Organization object as `flux.Resolver.ForObject` resolves it, so the Organization counts only when its Kustomization lists it in its inventory. A target whose controller is not a Flux Kustomization is refused with `flux.ErrUnknownObject`. `BuildCluster` follows the gitops-template layout:
 
 - Cluster objects and their `kustomization.yaml` go in `organizations/<org>/workload-clusters/<cluster>/`.
 - A sibling `<cluster>.yaml` defines the Flux Kustomization `<installation>-clusters-<cluster>`.

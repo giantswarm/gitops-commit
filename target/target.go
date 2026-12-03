@@ -4,10 +4,10 @@
 // cluster with the clients the caller passes in; it holds no credentials of
 // its own, and the caller cannot name a repository.
 //
-// Flux is the only implementation: NewFlux for objects on the cluster Flux
-// runs on, NewFluxRemote for objects on a cluster Flux applies to through a
-// Kustomization's spec.kubeConfig. Another GitOps tool can be added as
-// another Resolver without a change in the callers.
+// The package holds what every GitOps tool shares: Target, Controller and the
+// Resolver interface. Each tool's resolver lives in its own package, Flux's
+// in target/flux, so another tool is another Resolver without a change in
+// the callers.
 package target
 
 import (
@@ -40,8 +40,20 @@ var ErrTargetNamespace = errors.New("kustomization moves objects to another name
 type Target struct {
 	// Location is the repository, branch and directory the files live in.
 	provenance.Location
-	// Kustomization is the Flux Kustomization that applies the directory.
-	Kustomization provenance.Kustomization
+	// Controller is the GitOps object that applies the location.
+	Controller Controller
+}
+
+// Controller is the GitOps object that applies a location once a change is
+// merged: a Flux Kustomization, or another tool's equivalent.
+type Controller struct {
+	// Object is the controller object as the resolver read it from the
+	// cluster.
+	Object *unstructured.Unstructured
+	// Prunes reports whether the controller deletes the objects whose files
+	// leave the location. A change prunes nothing through a controller that
+	// does not.
+	Prunes bool
 }
 
 // Resolver returns the commit target of a live object or of a new object.
