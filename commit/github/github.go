@@ -803,3 +803,17 @@ func (g *Remote) Approve(ctx context.Context, pr commit.PullRequest, body string
 	}
 	return nil
 }
+
+// CanReadRepository implements commit.RepositoryAccess with GET /repos/{owner}/{repo}: 404 is
+// false, a refused token an AuthError.
+func (g *Remote) CanReadRepository(ctx context.Context, repo commit.Repository) (bool, error) {
+	_, _, err := g.gh.Repositories.Get(ctx, repo.Owner, repo.Name)
+	switch {
+	case err == nil:
+		return true, nil
+	case hasStatus(err, http.StatusNotFound):
+		return false, nil
+	default:
+		return false, wrap(commit.OpReadRepository, err)
+	}
+}

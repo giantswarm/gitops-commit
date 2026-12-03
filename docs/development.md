@@ -68,6 +68,14 @@ Generated secrets appear only in encrypted output. The public half of a key pair
 
 ### `layout`: plan file and cluster changes
 
+#### Manifest normalization and object files
+
+`manifest.Desired` copies a manifest without status, server-assigned metadata, kubectl's last-applied annotation, or known Flux and Argo CD tracking keys. It preserves user-authored pruning, drift-detection, synchronization, hook, and Secret configuration. It does not reconstruct the original source or remove every defaulted field from a live object.
+
+`layout.ObjectFiles(directory, change, name)` returns writes for `change.Apply` and file removals for `change.Remove`, independently of `change.Prune`. The optional naming function preserves caller-specific filenames; nil uses the object's name. Duplicate paths and incomplete objects are refused. Returned Secret bytes remain plaintext in memory: pass these files through `layout.Build`, which performs SOPS encryption, before committing.
+
+The dry run and object rendering both use `manifest.Desired`, so both operate on the same normalized object.
+
 #### Writer directories
 
 A `Directory` gives a writer its own directory, such as `cluster-manager` or `model-manager`, under the directory built by a Flux Kustomization. It contains one file per object and a `kustomization.yaml` listing those files. `ObjectFile` places each Secret in its own secret file. When a parent `kustomization.yaml` exists, it lists the writer's directory; the layout also works without a parent file.
@@ -153,10 +161,8 @@ The `Remote` interface also supports the caller's pull request workflow:
 
 The released `commit.NewGitHub`, `NewGitHubWithClient`, options and fake types remain as deprecated wrappers and aliases. The implementation uses one internal set of types so old and new import paths interoperate without import cycles. `AuthError` reports an HTTP status without naming a specific host.
 
-#### Manifest normalization and object files
+`commit.OpenOne(ctx, remote, object, request, changes)` opens a pull request only when that object has none open in the repository. An existing pull request is returned with `ErrPullRequestOpen` before any write, even if it targets another base. Callers must wait for or explicitly resolve it; already-rendered files cannot safely be joined onto a different source revision. The object identifier is a stable branch-name prefix without underscores, and all changes must target one repository and base branch.
 
-`manifest.Desired` copies a manifest without status, server-assigned metadata, kubectl's last-applied annotation, or known Flux and Argo CD tracking keys. It preserves user-authored pruning, drift-detection, synchronization, hook, and Secret configuration. It does not reconstruct the original source or remove every defaulted field from a live object.
+Creation and lookup are not atomic. A second lookup detects competing creates and closes the newly created pull request when an older one exists. `PullRequestConflictError` carries both handles and any cleanup failure. A failed verification returns the created handle with an error so callers can recover without opening another pull request blindly. This is conflict detection, not a distributed lock or a strict uniqueness guarantee.
 
-`layout.ObjectFiles(directory, change, name)` returns writes for `change.Apply` and file removals for `change.Remove`, independently of `change.Prune`. The optional naming function preserves caller-specific filenames; nil uses the object's name. Duplicate paths and incomplete objects are refused. Returned Secret bytes remain plaintext in memory: pass these files through `layout.Build`, which performs SOPS encryption, before committing.
-
-The dry run and object rendering both use `manifest.Desired`, so both operate on the same normalized object.
+`RepositoryAccess.CanReadRepository` checks whether the remote's identity can read a repository. GitHub's 404 returns false; refused credentials and request failures remain errors. `AuthError.Write()` recognizes the enumerated write operations; false for an unknown operation does not establish read access.

@@ -22,7 +22,8 @@ import (
 type Remote struct {
 	// Fail maps an operation name (OpCreateBranch, OpCommit, ...) to the error
 	// that operation returns instead of acting.
-	Fail map[string]error
+	Fail                   map[string]error
+	UnreadableRepositories []commit.Repository
 
 	mu      sync.Mutex
 	heads   map[string]string // repo#branch → head sha
@@ -727,4 +728,15 @@ func (f *Remote) Approve(_ context.Context, pr commit.PullRequest, body string) 
 		p.Review = commit.ReviewApproved
 	}
 	return nil
+}
+
+// CanReadRepository implements commit.RepositoryAccess: false for the repositories in
+// UnreadableRepositories.
+func (f *Remote) CanReadRepository(_ context.Context, repo commit.Repository) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[commit.OpReadRepository]; err != nil {
+		return false, err
+	}
+	return !slices.Contains(f.UnreadableRepositories, repo), nil
 }
