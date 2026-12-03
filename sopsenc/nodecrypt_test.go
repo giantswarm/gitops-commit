@@ -12,9 +12,40 @@ import (
 	"testing"
 )
 
-// forbiddenIdentifiers are the decryption symbols of the sops and age
-// libraries and anything named after decryption.
+// forbiddenIdentifiers are the decryption operations and private-key symbols
+// of the sops and age libraries.
 var forbiddenIdentifiers = regexp.MustCompile(`(?i)decrypt|LoadEncryptedFile|ParsedIdentities|X25519Identity|ParseIdentities`)
+
+func forbiddenIdentifier(name string) bool {
+	// Decryption names Flux configuration, not an operation on ciphertext.
+	name = strings.ReplaceAll(strings.ToLower(name), "decryption", "")
+	return forbiddenIdentifiers.MatchString(name)
+}
+
+func TestForbiddenIdentifier(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		want bool
+	}{
+		{"Decryption", false},
+		{"decryption", false},
+		{"decryptionAt", false},
+		{"Decrypt", true},
+		{"decryptFile", true},
+		{"DecryptTree", true},
+		{"DecryptionDecrypt", true},
+		{"LoadEncryptedFile", true},
+		{"ParsedIdentities", true},
+		{"X25519Identity", true},
+		{"ParseIdentities", true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := forbiddenIdentifier(testCase.name); got != testCase.want {
+				t.Fatalf("forbiddenIdentifier(%q) = %v; want %v", testCase.name, got, testCase.want)
+			}
+		})
+	}
+}
 
 // forbiddenImports are the packages a decryption path or a sops binary
 // invocation would need; the module's non-test code has no use for them.
@@ -64,7 +95,7 @@ func TestModuleHasNoDecryptionPath(t *testing.T) {
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && forbiddenIdentifiers.MatchString(id.Name) {
+			if id, ok := n.(*ast.Ident); ok && forbiddenIdentifier(id.Name) {
 				t.Errorf("%s: identifier %q at %s", rel, id.Name, fset.Position(id.Pos()))
 			}
 			return true

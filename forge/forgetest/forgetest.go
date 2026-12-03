@@ -360,7 +360,7 @@ func (f *Remote) ListFiles(_ context.Context, repo forge.Repository, ref, dir st
 	}
 	var out []string
 	for p := range f.commits[sha].Files {
-		if strings.HasPrefix(p, dir+"/") {
+		if dir == "" || strings.HasPrefix(p, dir+"/") {
 			out = append(out, p)
 		}
 	}

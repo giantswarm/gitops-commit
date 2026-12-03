@@ -23,6 +23,8 @@ See the [development guide](docs/development.md) for package details and the [mi
 
 ## Identity
 
-The caller supplies the GitHub token used for every operation. Commits, pull requests and merges use the identity associated with that token. The module does not store tokens or private keys, or manage a GitHub App.
+The caller supplies the GitHub credential used for every operation. Commits, pull requests and merges use the identity associated with that credential. The module does not obtain credentials, persist tokens or private keys, or manage a GitHub App.
 
-If GitHub rejects the token with a 401 or 403 response, the module returns `forge.ErrAuth` with the status code. The caller handles sign-in. The module never retries with a different identity.
+GitHub authentication and permission refusals return `forge.ErrAuth` with the status code. Callers distinguish 401 Unauthorized from 403 Forbidden when choosing a response; a permission refusal does not by itself require sign-in. Rate-limit errors retain their upstream types. The module never retries with a different identity.
+
+An MCP server must supply a credential intended for GitHub, separate from the bearer token accepted by its MCP endpoint. MCP authorization and OAuth token acquisition remain the caller's responsibility; this module does not implement either protocol.

@@ -18,7 +18,7 @@ A `Resolver` answers where a commit goes. `ForObject(ctx, obj)` returns the targ
 
 Labels can be set by whoever may write an object. An object therefore counts as applied, and its labels as its target, only when the named Kustomization lists the object in `status.inventory`. Forged labels and an object a HelmRelease renders return `ErrNotApplied`, never another target. A Kustomization that is gone, one that has recorded no inventory yet, and an RBAC name with `__` in it (Flux's inventory writes a colon in an RBAC name as `__`, so the id is ambiguous) return `ErrUnconfirmed`, which is an `ErrNotApplied`: a caller that refuses a live write on an object Flux may still apply tells the two apart with `errors.Is`. The object must live on the cluster the client reads: an inventory names no cluster, so a Kustomization with `spec.kubeConfig` (a `secretRef` or a `configMapRef`) returns `ErrNotApplied`. `ForNamespace` applies the same rule to the Namespace object, and returns `ErrTargetNamespace` when the Kustomization sets `spec.targetNamespace` to another namespace. A Kustomization whose source is not a GitRepository on a branch returns the `provenance` error.
 
-`flux.KustomizationOf(t.Controller)` returns the Kustomization's fields: source, path, service account, interval, timeout, prune and decryption keys. `flux.Objects` holds Flux objects a caller read itself: `Add` records decoded objects, `Resolve(namespace, name)` follows a Kustomization to its GitRepository, and `FindKustomization` returns one. `LabelName`, `LabelNamespace`, `KustomizationGVR` and `GitRepositoryGVR` are exported for callers that read Flux objects themselves.
+`flux.KustomizationOf(t.Controller)` returns the Kustomization's fields: source, path, service account, interval, timeout, prune and `Decryption` configuration. `flux.Objects` holds Flux objects a caller read itself: `Add` records decoded objects, `Resolve(namespace, name)` follows a Kustomization to its GitRepository, and `FindKustomization` returns one. `LabelName`, `LabelNamespace`, `KustomizationGVR` and `GitRepositoryGVR` are exported for callers that read Flux objects themselves.
 
 #### Objects on another cluster
 
@@ -118,7 +118,7 @@ Removing the last object removes the writer's kustomization and its parent resou
 - A sibling `<cluster>.yaml` defines the Flux Kustomization `<installation>-clusters-<cluster>`.
 - `workload-clusters/kustomization.yaml` lists the cluster's Flux Kustomization file and is created if absent.
 
-The cluster's Flux Kustomization inherits the Organization's source, service account, interval, timeout and keys. It sets `prune: true` and omits `postBuild`, so `${…}` in user values stays as written. `BuildCluster` refuses a root that has no `organizations/<org>/` directory and includes the missing path in its error.
+The cluster's Flux Kustomization inherits the Organization's source, service account, interval, timeout and decryption configuration. It sets `prune: true` and omits `postBuild`, so `${…}` in user values stays as written. `BuildCluster` refuses a root that has no `organizations/<org>/` directory and includes the missing path in its error.
 
 `RemoveCluster` removes the cluster directory, the Flux Kustomization file and its entry in the parent kustomization. `ClusterPlan.Prune` indicates whether merging alone removes the cluster. If it does not, the caller must also delete the live per-cluster Kustomization so Flux can collect the cluster.
 

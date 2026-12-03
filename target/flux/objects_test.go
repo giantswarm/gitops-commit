@@ -115,7 +115,7 @@ func TestAddDecodedObjects(t *testing.T) {
 	}
 	ks, ok := flux.FindKustomization(testNamespace, "flux")
 	if !ok || ks.ServiceAccountName != "automation" || ks.Interval != "1m" || ks.Timeout != "2m" || !ks.Prune ||
-		ks.Keys == nil || *ks.Keys != (Keys{Provider: "sops", SecretRef: "sops-keys"}) {
+		ks.Decryption == nil || *ks.Decryption != (Decryption{Provider: "sops", SecretRef: "sops-keys"}) {
 		t.Fatalf("FindKustomization = %+v, %v", ks, ok)
 	}
 	if _, ok := flux.FindKustomization(testNamespace, "missing"); ok {

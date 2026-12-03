@@ -48,16 +48,16 @@ type Kustomization struct {
 	Timeout            string
 	// Prune is spec.prune: whether Flux removes what leaves the directory.
 	Prune bool
-	// Keys is spec.decryption, nil when the Kustomization applies no
-	// encrypted files.
-	Keys *Keys
+	// Decryption is spec.decryption, nil when no decryption provider is set.
+	Decryption *Decryption
 }
 
-// Keys is a Kustomization's spec.decryption: the provider ("sops") and the
-// Secret next to the Kustomization that holds the keys.
-type Keys struct {
-	Provider  string
-	SecretRef string
+// Decryption holds the provider, key Secret reference and KMS identity from
+// a Kustomization's spec.decryption.
+type Decryption struct {
+	Provider           string
+	SecretRef          string
+	ServiceAccountName string
 }
 
 // GitRepository is the part of a Flux GitRepository the resolution reads.

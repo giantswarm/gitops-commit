@@ -6,11 +6,11 @@
 // package (forge/github), and forge/forgetest is the in-process Remote for
 // tests.
 //
-// The module holds no token. A Remote is built from the token the caller
-// supplies (for the managers: the caller's user token of the manager's App),
-// and a token the host refuses surfaces as ErrAuth carrying the HTTP status;
-// the callers turn it into their sign-in answer. Nothing is retried with another
-// token, nothing is logged, and no error carries file content.
+// A Remote uses the Git host credential supplied by the caller. The package
+// does not obtain credentials or manage sign-in. Authentication and permission
+// refusals surface as ErrAuth carrying the HTTP status; the caller decides how
+// to respond. Nothing is retried with another identity, nothing is logged, and
+// no error carries file content.
 //
 // # Reading one revision
 //
@@ -166,8 +166,8 @@ type Reader interface {
 type Lister interface {
 	// ListFiles returns the repository-relative paths of every file under
 	// dir at ref, recursively and sorted; none when ref carries no such
-	// directory. A commit SHA the repository does not have is
-	// ErrFileNotFound.
+	// directory. An empty dir lists the repository root. A commit SHA the
+	// repository does not have is ErrFileNotFound.
 	ListFiles(ctx context.Context, repo Repository, ref, dir string) ([]string, error)
 }
 
@@ -260,8 +260,8 @@ const (
 )
 
 var (
-	// ErrAuth: the remote refused the caller's token (401 or 403). The callers
-	// answer with their sign-in flow; the module neither retries nor substitutes.
+	// ErrAuth: the remote refused authentication or permission (401 or 403).
+	// The module neither retries nor substitutes an identity.
 	ErrAuth = errors.New("token refused")
 	// ErrInvalidRequest: the request lacks a branch or a title.
 	ErrInvalidRequest = errors.New("request needs a branch and a title")
