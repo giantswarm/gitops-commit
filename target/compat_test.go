@@ -13,25 +13,27 @@ import (
 const (
 	apiVersionKey = "apiVersion"
 	appsName      = "apps"
+	kindKey       = "kind"
+	fluxNamespace = "flux-system"
 )
 
 //nolint:staticcheck // The compatibility contract includes deprecated APIs.
 func TestReleasedResolverPopulatesBothControllerViews(t *testing.T) {
 	kustomization := &unstructured.Unstructured{Object: map[string]any{
-		apiVersionKey: "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-		"metadata": map[string]any{"name": appsName, "namespace": "flux-system"},
-		"spec":     map[string]any{"prune": true, "path": "./apps", "sourceRef": map[string]any{"kind": "GitRepository", "name": appsName}},
+		apiVersionKey: "kustomize.toolkit.fluxcd.io/v1", kindKey: "Kustomization",
+		"metadata": map[string]any{"name": appsName, "namespace": fluxNamespace},
+		"spec":     map[string]any{"prune": true, "path": "./apps", "sourceRef": map[string]any{kindKey: "GitRepository", "name": appsName}},
 		"status":   map[string]any{"inventory": map[string]any{"entries": []any{map[string]any{"id": "team_settings__ConfigMap"}}}},
 	}}
 	repository := &unstructured.Unstructured{Object: map[string]any{
-		apiVersionKey: "source.toolkit.fluxcd.io/v1", "kind": "GitRepository",
-		"metadata": map[string]any{"name": appsName, "namespace": "flux-system"},
+		apiVersionKey: "source.toolkit.fluxcd.io/v1", kindKey: "GitRepository",
+		"metadata": map[string]any{"name": appsName, "namespace": fluxNamespace},
 		"spec":     map[string]any{"url": "https://github.com/acme/fleet", "ref": map[string]any{"branch": "main"}},
 	}}
 	object := &unstructured.Unstructured{Object: map[string]any{
-		apiVersionKey: "v1", "kind": "ConfigMap",
+		apiVersionKey: "v1", kindKey: "ConfigMap",
 		"metadata": map[string]any{"name": "settings", "namespace": "team", "labels": map[string]any{
-			target.LabelName: appsName, target.LabelNamespace: "flux-system",
+			target.LabelName: appsName, target.LabelNamespace: fluxNamespace,
 		}},
 	}}
 	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), kustomization, repository)
