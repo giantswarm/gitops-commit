@@ -24,10 +24,12 @@ const (
 // for a file InspectSecret cannot read as one named v1 Secret.
 var ErrInvalidSecret = errors.New("invalid Secret")
 
-// Secret is a v1 Secret to encrypt for given recipients.
+// Secret is a v1 Secret to encrypt for given recipients. Its labels and
+// annotations stay plaintext in the encrypted file.
 type Secret struct {
 	Name        string
 	Namespace   string
+	Labels      map[string]string
 	Annotations map[string]string
 	Data        map[string][]byte
 }
@@ -43,6 +45,7 @@ type secretManifest struct {
 type secretMetadata struct {
 	Name        string            `yaml:"name"`
 	Namespace   string            `yaml:"namespace"`
+	Labels      map[string]string `yaml:"labels,omitempty"`
 	Annotations map[string]string `yaml:"annotations,omitempty"`
 }
 
@@ -65,7 +68,7 @@ func EncryptSecret(secret Secret, recipients []string) ([]byte, error) {
 	plain, err := yaml.Marshal(secretManifest{
 		APIVersion: apiVersionV1,
 		Kind:       kindSecret,
-		Metadata:   secretMetadata{Name: secret.Name, Namespace: secret.Namespace, Annotations: secret.Annotations},
+		Metadata:   secretMetadata{Name: secret.Name, Namespace: secret.Namespace, Labels: secret.Labels, Annotations: secret.Annotations},
 		Type:       "Opaque",
 		Data:       data,
 	})

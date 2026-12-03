@@ -32,7 +32,7 @@ A v1 Secret that a creation rule leaves with a plaintext `data` or `stringData` 
 
 #### Encrypting for given recipients
 
-A caller that holds a value but not the repository, such as a credential service, uses `EncryptSecret`. It renders an Opaque v1 Secret and encrypts its `data` for the age recipients it is given. `apiVersion`, `kind` and `metadata` stay plaintext, as Flux's kustomize-controller requires. The party that holds the repository gets those recipients with `Encryptor.Recipients(path)`.
+A caller that holds a value but not the repository, such as a credential service, uses `EncryptSecret`. It renders an Opaque v1 Secret and encrypts its `data` for the age recipients it is given. `apiVersion`, `kind` and `metadata`, its labels and annotations included, stay plaintext: Flux's kustomize-controller requires it, and a reviewer reads them in the pull request. The party that holds the repository gets those recipients with `Encryptor.Recipients(path)`.
 
 `InspectSecret` reads an encrypted Secret's name, namespace, keys and age recipients without decrypting it. It refuses any plaintext `data` or `stringData` value and any file without an age recipient (`ErrNotEncrypted`).
 

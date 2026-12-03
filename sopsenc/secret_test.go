@@ -12,13 +12,15 @@ import (
 const (
 	fixtureSecretName = "tenant-credential-claude-anthropic" // #nosec G101 -- a Secret name, not a value
 	fixtureNamespace  = "org-acme"
+	fixtureOperation  = "0123abcd"
 )
 
 func credential() Secret {
 	return Secret{
 		Name:        fixtureSecretName,
 		Namespace:   fixtureNamespace,
-		Annotations: map[string]string{"credential.giantswarm.io/operation": "0123abcd"},
+		Labels:      map[string]string{"credential.giantswarm.io/credential": "true"},
+		Annotations: map[string]string{"credential.giantswarm.io/operation": fixtureOperation},
 		Data:        map[string][]byte{"apiKey": []byte("sk-not-a-real-key"), "region": []byte("eu")},
 	}
 }
@@ -52,6 +54,11 @@ func TestEncryptSecretDecryptsToTheSecretWithPlainMetadata(t *testing.T) {
 	if encrypted["apiVersion"] != "v1" || encrypted["kind"] != "Secret" || encrypted["type"] != "Opaque" || metadata["name"] != fixtureSecretName || metadata["namespace"] != fixtureNamespace {
 		t.Fatalf("apiVersion, kind, type and metadata must stay plain for Flux:\n%s", out)
 	}
+	labels, _ := metadata["labels"].(map[string]any)
+	plainAnnotations, _ := metadata["annotations"].(map[string]any)
+	if labels["credential.giantswarm.io/credential"] != "true" || len(labels) != 1 || plainAnnotations["credential.giantswarm.io/operation"] != fixtureOperation {
+		t.Fatalf("labels and annotations must stay plain for the reviewer: labels %v, annotations %v\n%s", labels, plainAnnotations, out)
+	}
 
 	plain := manifest(t, decrypt(t, out, fx.identity))
 	data, _ := plain["data"].(map[string]any)
@@ -59,7 +66,7 @@ func TestEncryptSecretDecryptsToTheSecretWithPlainMetadata(t *testing.T) {
 		t.Fatalf("decrypted data = %v", data)
 	}
 	annotations, _ := plain["metadata"].(map[string]any)["annotations"].(map[string]any)
-	if annotations["credential.giantswarm.io/operation"] != "0123abcd" {
+	if annotations["credential.giantswarm.io/operation"] != fixtureOperation {
 		t.Fatalf("annotations = %v", annotations)
 	}
 }
@@ -199,5 +206,20 @@ func TestEncryptorRecipientsAreTheMatchingRules(t *testing.T) {
 	}
 	if _, err := fx.encryptor.Recipients("elsewhere/secret.yaml"); !errors.Is(err, ErrNoRule) {
 		t.Fatalf("Recipients(uncovered) = %v, want ErrNoRule", err)
+	}
+}
+
+func TestEncryptSecretWithoutLabelsWritesNoLabelsKey(t *testing.T) {
+	fx := newFixture(t)
+	secret := credential()
+	secret.Labels = nil
+
+	out, err := EncryptSecret(secret, []string{fx.identity.Recipient().String()})
+	if err != nil {
+		t.Fatalf("EncryptSecret: %v", err)
+	}
+	metadata, _ := manifest(t, out)["metadata"].(map[string]any)
+	if _, ok := metadata["labels"]; ok {
+		t.Fatalf("a Secret without labels must not carry a labels key:\n%s", out)
 	}
 }
