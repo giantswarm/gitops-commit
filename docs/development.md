@@ -160,5 +160,3 @@ The released `commit.NewGitHub`, `NewGitHubWithClient`, options and fake types r
 Creation and lookup are not atomic. A second lookup detects competing creates and closes the newly created pull request when an older one exists. `PullRequestConflictError` carries both handles and any cleanup failure. A failed verification returns the created handle with an error so callers can recover without opening another pull request blindly. This is conflict detection, not a distributed lock or a strict uniqueness guarantee.
 
 `RepositoryAccess.CanReadRepository` checks whether the remote's identity can read a repository. GitHub's 404 returns false; refused credentials and request failures remain errors. `AuthError.Write()` recognizes the enumerated write operations; false for an unknown operation does not establish read access.
-
-
