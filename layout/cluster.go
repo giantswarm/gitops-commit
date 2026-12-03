@@ -195,16 +195,20 @@ func (c Cluster) plan(p *Plan) *ClusterPlan {
 // the entry out; the file stays when its last entry goes.
 func (b *builder) clusterEntry(c Cluster, listed bool) error {
 	kpath := path.Join(c.Directory().Directory, KustomizationFile)
-	old, err := b.read(kpath)
+	existing, err := b.kustomizationOf(c.Directory().Directory)
 	if err != nil {
 		return err
+	}
+	var old []byte
+	if existing != nil {
+		kpath, old = existing.path, existing.content
 	}
 	entries, err := Resources(old)
 	if err != nil {
 		return fmt.Errorf("%s in %s: %w", kpath, c.Repository, err)
 	}
 	entry := c.Name + ".yaml"
-	isEntry := func(r string) bool { return strings.TrimPrefix(r, "./") == entry }
+	isEntry := func(r string) bool { return path.Clean(r) == entry }
 	if slices.ContainsFunc(entries, isEntry) == listed {
 		return nil
 	}

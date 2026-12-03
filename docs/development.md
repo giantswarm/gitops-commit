@@ -104,6 +104,12 @@ If a new or replacement secret file cannot be encrypted for the repository, `Bui
 
 Both the writer's and parent's kustomization files are edited as YAML nodes to preserve comments. The writer's kustomization file and its parent entry are removed with the last file.
 
+#### Kustomization files
+
+`Build` and `BuildCluster` update the existing `kustomization.yaml`, `kustomization.yml`, or `Kustomization` file. Multiple recognized files in one directory return `ErrMultipleKustomizationFiles`, matching Kustomize. These filenames are reserved and cannot be supplied as object files. Parent resource paths are normalized before matching.
+
+Removing the last object removes the writer's kustomization and its parent resource entry. If the parent has no kustomization file, an ordinary `.gitkeep` marker retains the Flux build path so auto-generation and pruning can still run. Empty changes and missing-file removals create no marker or other change.
+
 #### Workload clusters
 
 `NewClusterForTarget(owner, installation, organization, name)` creates a `Cluster` under `owner`, the target of the Organization object as `flux.Resolver.ForObject` resolves it, so the Organization counts only when its Kustomization lists it in its inventory. A target whose controller is not a Flux Kustomization is refused with `flux.ErrUnknownObject`. `BuildCluster` follows the gitops-template layout:
