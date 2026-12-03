@@ -108,7 +108,7 @@ Both the writer's and parent's kustomization files are edited as YAML nodes to p
 
 `Build` and `BuildCluster` update the existing `kustomization.yaml`, `kustomization.yml`, or `Kustomization` file. Multiple recognized files in one directory return `ErrMultipleKustomizationFiles`, matching Kustomize. These filenames are reserved and cannot be supplied as object files. Parent resource paths are normalized before matching.
 
-Removing the last object removes the writer's kustomization and its parent resource entry. If the parent has no kustomization file, an ordinary `.gitkeep` marker retains the Flux build path so auto-generation and pruning can still run. Empty changes and missing-file removals create no marker or other change.
+Removing the last object removes the writer's kustomization and its parent resource entry. If the parent has no kustomization file, an ordinary `.gitkeep` marker retains the Flux build path so auto-generation and pruning can still run. Empty changes and missing-file removals create no marker or other change. A removal of a file the base does not carry is reported in `Plan.Files` with the action `Missing`, so a caller can refuse it; it changes nothing.
 
 #### Workload clusters
 

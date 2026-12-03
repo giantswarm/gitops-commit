@@ -47,6 +47,9 @@ const (
 	Update    Action = "update"
 	Remove    Action = "remove"
 	Unchanged Action = "unchanged"
+	// Missing is a removal of a file the base does not carry: reported,
+	// nothing changed.
+	Missing Action = "missing"
 )
 
 // Directory is a writer's directory: Name under the directory of Location,
@@ -202,7 +205,8 @@ func ReplaceSecrets(paths ...string) Option {
 
 // Build decides a write in dir against the base branch: write are the files
 // to land by path, remove the paths to take away (a path the base does not
-// carry is no change); every path lies inside the directory. A plain file is
+// carry is no change, reported as Missing); every path lies inside the
+// directory. A plain file is
 // added, updated or unchanged; a new secret file is encrypted for the
 // recipients of the repository's .sops.yaml, one that exists is left as it
 // is unless ReplaceSecrets names it. The directory's kustomization file
@@ -267,6 +271,9 @@ type builder struct {
 	base map[string][]byte
 	plan *Plan
 	opts options
+	// missing are the removed paths the base does not carry, kept out of
+	// plan.Files until done so that they change no kustomization file.
+	missing []File
 }
 
 // directory decides the object files and the directory's own
@@ -281,8 +288,10 @@ func (b *builder) directory(write map[string][]byte, remove []string) (emptied b
 	return b.kustomization()
 }
 
-// done is the plan with its files sorted by path.
+// done is the plan with its files, the missing removals included, sorted by
+// path.
 func (b *builder) done() *Plan {
+	b.plan.Files = append(b.plan.Files, b.missing...)
 	slices.SortFunc(b.plan.Files, func(x, y File) int { return strings.Compare(x.Path, y.Path) })
 	return b.plan
 }
@@ -363,10 +372,12 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 		if err != nil {
 			return err
 		}
-		if old != nil {
-			b.plan.changes[p] = nil
-			b.plan.Files = append(b.plan.Files, File{Path: p, Action: Remove})
+		if old == nil {
+			b.missing = append(b.missing, File{Path: p, Action: Missing})
+			continue
 		}
+		b.plan.changes[p] = nil
+		b.plan.Files = append(b.plan.Files, File{Path: p, Action: Remove})
 	}
 	return nil
 }

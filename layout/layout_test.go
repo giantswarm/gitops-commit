@@ -189,7 +189,7 @@ func TestBuildRemoveLast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]Action{plainFile: Remove, encFile: Remove, dirKustomization: Remove, parentPath: Update}
+	want := map[string]Action{plainFile: Remove, encFile: Remove, dirKustomization: Remove, parentPath: Update, "clusters/org-acme/model-manager/gone.yaml": Missing}
 	if got := actions(plan); !maps.Equal(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
