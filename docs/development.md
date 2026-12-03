@@ -82,12 +82,9 @@ Both the writer's and parent's kustomization files are edited as YAML nodes to p
 
 #### Kustomization files
 
-`Build` keeps the directories it writes buildable by Flux. It refuses with `ErrKustomizationFile`:
-- a writer's directory or parent with more than one of `KustomizationFiles`, since Kustomize refuses such a directory;
-- a writer's directory whose kustomization file has another name than `kustomization.yaml`, since `Build` would write one beside it;
-- a parent whose kustomization file of another name does not list the writer's directory, since Flux would not apply it.
+`Build` and `BuildCluster` update the existing `kustomization.yaml`, `kustomization.yml`, or `Kustomization` file. Multiple recognized files in one directory return `ErrMultipleKustomizationFiles`, matching Kustomize. These filenames are reserved and cannot be supplied as object files. Parent resource paths are normalized before matching.
 
-When the parent's kustomization file of another name lists the writer's directory and the directory's last file goes, the directory keeps an empty `kustomization.yaml`: `Build` never edits that file, and Flux would fail on a missing path. When the parent has no kustomization file, `Build` adds `KeepFile` there, so the merge does not remove a path a Flux Kustomization builds.
+Removing the last object removes the writer's kustomization and its parent resource entry. If the parent has no kustomization file, an ordinary `.gitkeep` marker retains the Flux build path so auto-generation and pruning can still run. Empty changes and missing-file removals create no marker or other change.
 
 #### Workload clusters
 

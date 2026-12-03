@@ -231,14 +231,12 @@ func Build(ctx context.Context, r commit.Reader, dir Directory, write map[string
 			return nil, fmt.Errorf("layout: %s is encrypted but not written", p)
 		}
 	}
-	keepDirectory, err := b.kustomizations()
-	if err != nil {
-		return nil, err
-	}
-	b.keepDirectory = keepDirectory
 	emptied, err := b.directory(write, remove)
 	if err != nil {
 		return nil, err
+	}
+	if len(b.plan.Files) == 0 {
+		return b.done(), nil
 	}
 	if err := b.parent(emptied); err != nil {
 		return nil, err
@@ -257,7 +255,7 @@ func newBuilder(ctx context.Context, r commit.Reader, dir Directory, write map[s
 		return nil, err
 	}
 	for _, p := range slices.Concat(slices.Collect(maps.Keys(write)), remove) {
-		if !dir.within(p) || path.Base(p) == KustomizationFile {
+		if !dir.within(p) || isKustomizationFile(path.Base(p)) {
 			return nil, fmt.Errorf("layout: %s is not an object file of %s", p, dir.Path())
 		}
 	}
@@ -271,10 +269,6 @@ type builder struct {
 	base map[string][]byte
 	plan *Plan
 	opts options
-	// keepDirectory keeps the writer's directory with an empty
-	// kustomization.yaml when its last file goes: the parent's kustomization
-	// file of another name lists it, and Build does not change that file.
-	keepDirectory bool
 }
 
 // directory decides the object files and the directory's own
@@ -282,6 +276,9 @@ type builder struct {
 func (b *builder) directory(write map[string][]byte, remove []string) (emptied bool, err error) {
 	if err := b.objects(write, remove); err != nil {
 		return false, err
+	}
+	if len(b.plan.Files) == 0 {
+		return false, nil
 	}
 	return b.kustomization()
 }
@@ -473,9 +470,13 @@ func (b *builder) put(p string, old, content []byte) {
 // that the directory holds nothing after the write.
 func (b *builder) kustomization() (emptied bool, err error) {
 	kpath := path.Join(b.dir.Path(), KustomizationFile)
-	old, err := b.read(kpath)
+	existing, err := b.kustomizationOf(b.dir.Path())
 	if err != nil {
 		return false, err
+	}
+	var old []byte
+	if existing != nil {
+		kpath, old = existing.path, existing.content
 	}
 	resources, err := Resources(old)
 	if err != nil {
@@ -485,20 +486,12 @@ func (b *builder) kustomization() (emptied bool, err error) {
 		name := strings.TrimPrefix(f.Path, b.dir.Path()+"/")
 		switch {
 		case f.Action == Remove:
-			resources = slices.DeleteFunc(resources, func(r string) bool { return r == name })
-		case !slices.Contains(resources, name):
+			resources = slices.DeleteFunc(resources, func(r string) bool { return path.Clean(r) == name })
+		case !slices.ContainsFunc(resources, func(resource string) bool { return path.Clean(resource) == name }):
 			resources = append(resources, name)
 		}
 	}
 	slices.Sort(resources)
-	if len(resources) == 0 && b.keepDirectory && old != nil {
-		empty, err := WithResources(old, []string{})
-		if err != nil {
-			return false, fmt.Errorf("%s in %s: %w", kpath, b.dir.Repository, err)
-		}
-		b.put(kpath, old, empty)
-		return false, nil
-	}
 	if len(resources) == 0 {
 		if old != nil {
 			b.plan.changes[kpath] = nil
@@ -517,11 +510,11 @@ func (b *builder) kustomization() (emptied bool, err error) {
 // parent lists the directory in the parent's kustomization.yaml, where
 // there is one, while it has files, and takes the entry out with the last.
 func (b *builder) parent(emptied bool) error {
-	ppath := path.Join(b.dir.Directory, KustomizationFile)
-	parent, err := b.read(ppath)
-	if err != nil || parent == nil {
+	existing, err := b.kustomizationOf(b.dir.Directory)
+	if err != nil || existing == nil {
 		return err
 	}
+	ppath, parent := existing.path, existing.content
 	entries, err := Resources(parent)
 	if err != nil {
 		return fmt.Errorf("%s in %s: %w", ppath, b.dir.Repository, err)
