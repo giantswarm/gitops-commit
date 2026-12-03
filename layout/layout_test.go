@@ -222,12 +222,12 @@ func TestBuildRemoveOneKeepsDirectory(t *testing.T) {
 
 func TestBuildSecretByDirectory(t *testing.T) {
 	p := "clusters/org-acme/model-manager/secrets/token.yaml"
-	plan, err := Build(context.Background(), seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t)}), dir(), map[string][]byte{p: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: token\nstringData:\n  token: t0p\n")}, nil)
+	plan, err := Build(t.Context(), seed(t, map[string][]byte{SOPSConfigFile: sopsYAML(t)}), dir(), map[string][]byte{p: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: token\nstringData:\n  token: t0p\n")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := plan.Change().Files[p]; bytes.Contains(c, []byte("t0p")) {
-		t.Errorf("a file .sops.yaml makes secret by its path is written in plaintext:\n%s", c)
+	if _, err := sopsenc.InspectSecret(plan.Change().Files[p]); err != nil {
+		t.Fatalf("secret selected by its directory is not fully encrypted: %v", err)
 	}
 }
 
