@@ -5,11 +5,10 @@ import (
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/commit"
-	"github.com/giantswarm/gitops-commit/commit/committest"
 )
 
 func TestReleasedConstructorsRemainCompatible(t *testing.T) {
-	var remote *committest.Remote = commit.NewFake()
+	remote := commit.NewFake()
 	remote.AddBranch(repoA, mainBranch, nil)
 	request := commit.Request{Branch: "compat", Title: "compat"}
 	changes := []commit.Change{{Location: location(t, repoA, mainBranch, ""), Files: map[string][]byte{"a.yaml": []byte("a")}}}
