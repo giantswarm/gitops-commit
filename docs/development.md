@@ -22,6 +22,18 @@ Labels can be set by whoever may write an object. An object therefore counts as 
 
 An inventory names no cluster. A Kustomization that applies to a third cluster can list an object of the same namespace, name and kind there, so it cannot confirm the labels. A Kustomization therefore counts only when it lives in the Secret's namespace and its `spec.kubeConfig.secretRef.name` is the Secret's name. A Kustomization without `spec.kubeConfig`, or one that names another Secret or a ConfigMap (`spec.kubeConfig.configMapRef`), returns `ErrNotApplied`. The key in the Secret (`secretRef.key`) is not compared. The other rules are those of `NewFlux`: the inventory, `ErrUnconfirmed`, `ErrTargetNamespace` and the `provenance` errors.
 
+### `manifest`: a change as objects
+
+`manifest.Change{Apply, Remove, Prune}` holds a GitOps change as Kubernetes objects: what is written to and removed from Git. Set `Prune` from the resolved controller policy: removals delete live objects only when it is true. The same `Change` is checked with `dryrun` before it goes to Git.
+
+### `dryrun`: ask the cluster before committing
+
+`dryrun.Check(ctx, client, mapper, fieldManager, change)` asks the cluster whether it would accept a change from the caller's identity. `client` is the caller's dynamic client and `mapper` an upstream RESTMapper (`restmapper.NewDeferredDiscoveryRESTMapper` or controller-runtime's). Every object of `Apply` is server-side applied, every object of `Remove` deleted when `Prune` is true, both with `DryRunAll`, so RBAC and admission policies decide as for a real write and nothing is persisted. Applied objects are sent without `metadata.managedFields` and `metadata.resourceVersion`, as a file in Git carries neither.
+
+`Check` returns nil when every object is accepted, and an error wrapping `ErrRefused` that names each refused object otherwise; `apierrors.IsForbidden` or `IsInvalid` holds for the first refusal. A pruned object that is already gone passes. A missing namespace is an error, even if a Namespace is included in the change: dry runs persist nothing, and Kubernetes cannot complete admission for objects in that namespace. Create the namespace before checking its objects. A namespaced object without a namespace, a kind the mapper does not know and a failed request are errors without `ErrRefused`; these errors retain any object refusals collected alongside them. The package reads no Flux or Argo CD object. Each request is checked independently against current cluster state, not as a transaction or a guarantee of later reconciliation. The manager must supply a client authenticated for the person, with credentials issued for the Kubernetes API; this library does not validate or exchange MCP bearer tokens.
+
+`make test-envtest` runs the package against a real kube-apiserver with RBAC and a ValidatingAdmissionPolicy; the tests skip without `KUBEBUILDER_ASSETS` and with `-short`. CI runs the target in `.github/workflows/envtest.yaml`.
+
 ### `sopsenc`: encrypt and generate secrets
 
 The repository's `.sops.yaml` determines which files need encryption. A file matching a creation rule's `path_regex` is encrypted for that rule's age recipients, regardless of its name. For example, a rule can cover every file under `secrets/`. A file whose name contains `secret` or `credential` is refused if no rule covers it, so it cannot be written in plaintext.
