@@ -37,13 +37,12 @@ var ErrRefused = errors.New("the cluster refuses the change")
 // ErrRefused that names each refused object otherwise. A namespace that does
 // not exist yet is an error: admission cannot validate its objects until the
 // namespace exists. An object to prune that is already gone passes.
-// A namespaced object without a
-// namespace, a kind the mapper does not know and a request that fails are
+// A namespaced object without a namespace, a kind the mapper does not know
+// and a request that fails are
 // errors without ErrRefused: the cluster did not answer for the caller.
 //
-// An applied object is sent without metadata.managedFields and
-// metadata.resourceVersion, as a file in Git carries neither: server-side
-// apply rejects the first and takes the second as a precondition.
+// Applied objects pass through manifest.Desired, as do the files rendered
+// for Git. File removals are checked as deletions only when change.Prune is true.
 func Check(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper, fieldManager string, change manifest.Change) error {
 	if client == nil || mapper == nil || fieldManager == "" {
 		return errors.New("dry run: client, REST mapper and field manager are required")
@@ -86,9 +85,7 @@ func apply(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper
 	if err != nil {
 		return outcome{failed: err}
 	}
-	desired := obj.DeepCopy()
-	unstructured.RemoveNestedField(desired.Object, "metadata", "managedFields")
-	unstructured.RemoveNestedField(desired.Object, "metadata", "resourceVersion")
+	desired := manifest.Desired(obj)
 	_, err = resource.Apply(ctx, obj.GetName(), desired, metav1.ApplyOptions{FieldManager: fieldManager, Force: true, DryRun: []string{metav1.DryRunAll}})
 	return answer("apply", obj, err)
 }
