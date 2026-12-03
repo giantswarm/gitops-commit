@@ -1,12 +1,13 @@
-package commit
+package forgetest
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/giantswarm/gitops-commit/forge"
 )
 
 const (
@@ -21,9 +22,9 @@ const (
 )
 
 // opened seeds a branch with one commit off main and opens its pull request.
-func opened(t *testing.T, f *Fake, branch string, files map[string][]byte) PullRequest {
+func opened(t *testing.T, f *Remote, branch string, files map[string][]byte) forge.PullRequest {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := f.CreateBranch(ctx, repoA, branch, mainBranch); err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +40,7 @@ func opened(t *testing.T, f *Fake, branch string, files map[string][]byte) PullR
 
 func TestFindPullRequestSeesOnlyTheOpenOne(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, found, err := f.FindPullRequest(ctx, repoA, featureBranch); err != nil || found {
 		t.Fatalf("before opening: found=%v err=%v", found, err)
 	}
@@ -64,7 +65,7 @@ func TestFindPullRequestSeesOnlyTheOpenOne(t *testing.T) {
 
 func TestOpenDraftPullRequestIsADraftAndReused(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := f.CreateBranch(ctx, repoA, "draft", mainBranch); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestOpenDraftPullRequestIsADraftAndReused(t *testing.T) {
 
 func TestEnableAutoMergeIsTheCallersChoice(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	pr := opened(t, f, "auto", map[string][]byte{oneFile: []byte("a")})
 	if f.PullRequests()[0].AutoMerge {
 		t.Fatal("auto-merge armed without being asked")
@@ -107,7 +108,7 @@ func TestEnableAutoMergeIsTheCallersChoice(t *testing.T) {
 
 func TestCloseIsIdempotentAndDeletesTheBranchOnRequest(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	kept := opened(t, f, "kept", map[string][]byte{oneFile: []byte("a")})
 	gone := opened(t, f, "gone", map[string][]byte{"b.yaml": []byte("b")})
 	if err := f.Close(ctx, kept, false); err != nil {
@@ -125,17 +126,17 @@ func TestCloseIsIdempotentAndDeletesTheBranchOnRequest(t *testing.T) {
 	if f.Files(repoA, "gone") != nil {
 		t.Error("the branch survived deleteBranch")
 	}
-	if err := Merge(ctx, f, kept, true); err == nil {
+	if err := forge.Merge(ctx, f, kept, true); err == nil {
 		t.Error("a closed pull request merged")
 	}
-	if err := f.Close(ctx, PullRequest{Repository: repoA, Number: 99}, false); err == nil {
+	if err := f.Close(ctx, forge.PullRequest{Repository: repoA, Number: 99}, false); err == nil {
 		t.Error("closing an unknown pull request succeeded")
 	}
 }
 
 func TestRevertInvertsTheMergedChangeOnTheTip(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{
 		readme:     []byte("hello"),
 		sopsConfig: []byte("rules: [a]"),
@@ -146,10 +147,10 @@ func TestRevertInvertsTheMergedChangeOnTheTip(t *testing.T) {
 		readme:            []byte("changed"),
 		sopsConfig:        []byte("rules: [a, b]"),
 	})
-	if _, err := f.Revert(ctx, pr, "not yet", nil); !errors.Is(err, ErrNotMerged) {
+	if _, err := f.Revert(ctx, pr, "not yet", nil); !errors.Is(err, forge.ErrNotMerged) {
 		t.Fatalf("revert before the merge: %v", err)
 	}
-	if err := Merge(ctx, f, pr, true); err != nil {
+	if err := forge.Merge(ctx, f, pr, true); err != nil {
 		t.Fatal(err)
 	}
 	// The tip moves on after the merge; the revert lands on top of it.
@@ -184,11 +185,11 @@ func TestRevertInvertsTheMergedChangeOnTheTip(t *testing.T) {
 }
 
 // mergedAndReverted merges a pull request that adds oneFile and reverts it once.
-func mergedAndReverted(t *testing.T, f *Fake) (merged, revert PullRequest) {
+func mergedAndReverted(t *testing.T, f *Remote) (merged, revert forge.PullRequest) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	merged = opened(t, f, featureBranch, map[string][]byte{oneFile: []byte("a")})
-	if err := Merge(ctx, f, merged, true); err != nil {
+	if err := forge.Merge(ctx, f, merged, true); err != nil {
 		t.Fatal(err)
 	}
 	revert, err := f.Revert(ctx, merged, "first", nil)
@@ -204,7 +205,7 @@ func mergedAndReverted(t *testing.T, f *Fake) (merged, revert PullRequest) {
 // history and the open revert pull request is returned on the new head.
 func TestRevertAgainAddsACommitToTheOpenRevertPullRequest(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	pr, revert := mergedAndReverted(t, f)
 	if err := f.Commit(ctx, repoA, mainBranch, laterContent, map[string][]byte{laterFile: []byte(laterContent)}); err != nil {
 		t.Fatal(err)
@@ -239,16 +240,16 @@ func TestRevertAgainAddsACommitToTheOpenRevertPullRequest(t *testing.T) {
 // unmoved.
 func TestRevertRefusesARevertBranchTheBaseDoesNotMergeInto(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	pr, revert := mergedAndReverted(t, f)
 	if err := f.Commit(ctx, repoA, mainBranch, "changed on main", map[string][]byte{oneFile: []byte("b")}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := f.Revert(ctx, pr, "again", nil)
-	if !errors.Is(err, ErrStaleBranch) || !strings.Contains(err.Error(), repoA.String()+"@"+revert.Head) || !strings.Contains(err.Error(), revert.URL) {
+	if !errors.Is(err, forge.ErrStaleBranch) || !strings.Contains(err.Error(), repoA.String()+"@"+revert.Head) || !strings.Contains(err.Error(), revert.URL) {
 		t.Errorf("want ErrStaleBranch naming the revert branch and its pull request, got %v", err)
 	}
-	if !strings.HasPrefix(err.Error(), OpRevert+": ") {
+	if !strings.HasPrefix(err.Error(), forge.OpRevert+": ") {
 		t.Errorf("error does not name the operation: %v", err)
 	}
 	if head := f.heads[key(repoA, revert.Head)]; head != revert.HeadSHA {
@@ -258,7 +259,7 @@ func TestRevertRefusesARevertBranchTheBaseDoesNotMergeInto(t *testing.T) {
 
 func TestRevertRefusesAMergeThatChangedNothing(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := f.CreateBranch(ctx, repoA, "same", mainBranch); err != nil {
 		t.Fatal(err)
 	}
@@ -269,20 +270,20 @@ func TestRevertRefusesAMergeThatChangedNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Merge(ctx, f, pr, true); err != nil {
+	if err := forge.Merge(ctx, f, pr, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Revert(ctx, pr, "", nil); !errors.Is(err, ErrNothingToRevert) {
+	if _, err := f.Revert(ctx, pr, "", nil); !errors.Is(err, forge.ErrNothingToRevert) {
 		t.Errorf("want ErrNothingToRevert, got %v", err)
 	}
 }
 
 func TestFindPullRequestsByPrefixFindsEveryOpenOneOfTheFamily(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
-	var finder PrefixFinder = f
+	ctx := t.Context()
+	var finder forge.PrefixFinder = f
 	const prefix = "org-acme-"
-	numbers := func(prs []PullRequest) []int {
+	numbers := func(prs []forge.PullRequest) []int {
 		out := []int{}
 		for _, pr := range prs {
 			out = append(out, pr.Number)
@@ -314,27 +315,27 @@ func TestFindPullRequestsByPrefixFindsEveryOpenOneOfTheFamily(t *testing.T) {
 	if got, err := finder.FindPullRequestsByPrefix(ctx, repoB, prefix); err != nil || len(got) != 0 {
 		t.Errorf("another repository: got %+v err=%v", got, err)
 	}
-	if _, err := finder.FindPullRequestsByPrefix(ctx, repoA, ""); !errors.Is(err, ErrInvalidRequest) {
+	if _, err := finder.FindPullRequestsByPrefix(ctx, repoA, ""); !errors.Is(err, forge.ErrInvalidRequest) {
 		t.Errorf("empty prefix: want ErrInvalidRequest, got %v", err)
 	}
 }
 
 func TestFakeFailCoversTheNewOperations(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	pr := opened(t, f, "fail", map[string][]byte{oneFile: []byte("a")})
 	boom := errors.New("boom")
-	f.Fail[OpFindPullRequest], f.Fail[OpEnableAutoMerge], f.Fail[OpClose], f.Fail[OpRevert] = boom, boom, boom, boom
-	f.Fail[OpFindByPrefix] = boom
+	f.Fail[forge.OpFindPullRequest], f.Fail[forge.OpEnableAutoMerge], f.Fail[forge.OpClose], f.Fail[forge.OpRevert] = boom, boom, boom, boom
+	f.Fail[forge.OpFindByPrefix] = boom
 	_, _, findErr := f.FindPullRequest(ctx, repoA, "fail")
 	_, prefixErr := f.FindPullRequestsByPrefix(ctx, repoA, "fa")
 	_, revertErr := f.Revert(ctx, pr, "", nil)
 	for op, err := range map[string]error{
-		OpFindPullRequest: findErr,
-		OpFindByPrefix:    prefixErr,
-		OpEnableAutoMerge: f.EnableAutoMerge(ctx, pr),
-		OpClose:           f.Close(ctx, pr, false),
-		OpRevert:          revertErr,
+		forge.OpFindPullRequest: findErr,
+		forge.OpFindByPrefix:    prefixErr,
+		forge.OpEnableAutoMerge: f.EnableAutoMerge(ctx, pr),
+		forge.OpClose:           f.Close(ctx, pr, false),
+		forge.OpRevert:          revertErr,
 	} {
 		if !errors.Is(err, boom) {
 			t.Errorf("%s: want boom, got %v", op, err)
@@ -344,23 +345,23 @@ func TestFakeFailCoversTheNewOperations(t *testing.T) {
 
 func TestApproveRecordsTheReviewAndTheRollup(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	pr := opened(t, f, "approved", map[string][]byte{oneFile: []byte("a")})
 	if err := f.Approve(ctx, pr, "looks right"); err != nil {
 		t.Fatal(err)
 	}
 	st, err := f.Status(ctx, pr)
-	if err != nil || st.Review != ReviewApproved {
+	if err != nil || st.Review != forge.ReviewApproved {
 		t.Fatalf("after Approve: %+v %v", st, err)
 	}
 	if prs := f.PullRequests(); len(prs) != 1 || len(prs[0].Approvals) != 1 || prs[0].Approvals[0] != "looks right" {
 		t.Errorf("approvals: %+v", prs)
 	}
-	f.SetReview(pr, ReviewChangesRequested)
+	f.SetReview(pr, forge.ReviewChangesRequested)
 	if err := f.Approve(ctx, pr, "again"); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := f.Status(ctx, pr); st.Review != ReviewChangesRequested {
+	if st, _ := f.Status(ctx, pr); st.Review != forge.ReviewChangesRequested {
 		t.Error("an approval cleared another reviewer's changes requested")
 	}
 	if err := f.Close(ctx, pr, false); err != nil {
@@ -369,15 +370,15 @@ func TestApproveRecordsTheReviewAndTheRollup(t *testing.T) {
 	if err := f.Approve(ctx, pr, "late"); err == nil {
 		t.Error("a closed pull request took an approval")
 	}
-	if err := f.Approve(ctx, PullRequest{Repository: repoA, Number: 99}, "x"); err == nil {
+	if err := f.Approve(ctx, forge.PullRequest{Repository: repoA, Number: 99}, "x"); err == nil {
 		t.Error("an unknown pull request took an approval")
 	}
 }
 
 func TestCommitRemovesAPathWhoseContentIsNil(t *testing.T) {
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{poolPath: []byte("pool"), kustomizationPath: []byte("resources: [pool.yaml]")})
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := f.CreateBranch(ctx, repoA, "remove-pool", mainBranch); err != nil {
 		t.Fatal(err)
 	}
@@ -399,9 +400,9 @@ func TestCommitRemovesAPathWhoseContentIsNil(t *testing.T) {
 // same way is no conflict. A branch that contains the base is left as it is,
 // and a conflict on a branch without a pull request names none.
 func TestFakeCreateBranchMergesTheBaseIntoAnExistingBranch(t *testing.T) {
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{readme: []byte("hello"), oldFile: []byte("old"), bothFile: []byte("v1"), poolPath: []byte("pool")})
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := f.CreateBranch(ctx, repoA, featureBranch, mainBranch); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +447,7 @@ func TestFakeCreateBranchMergesTheBaseIntoAnExistingBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := f.CreateBranch(ctx, repoA, featureBranch, mainBranch)
-	if !errors.Is(err, ErrStaleBranch) || !strings.Contains(err.Error(), featureBranch) || !strings.Contains(err.Error(), "no open pull request") {
+	if !errors.Is(err, forge.ErrStaleBranch) || !strings.Contains(err.Error(), featureBranch) || !strings.Contains(err.Error(), "no open pull request") {
 		t.Errorf("conflict without a pull request: %v", err)
 	}
 	if got := f.Commits(repoA, featureBranch); len(got) != 2 {
@@ -455,26 +456,26 @@ func TestFakeCreateBranchMergesTheBaseIntoAnExistingBranch(t *testing.T) {
 }
 
 func TestFakeReadFileAtTheBranchHead(t *testing.T) {
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{".sops.yaml": []byte("creation_rules: []")})
-	ctx := context.Background()
+	ctx := t.Context()
 	got, err := f.ReadFile(ctx, repoA, mainBranch, ".sops.yaml")
 	if err != nil || string(got) != "creation_rules: []" {
 		t.Fatalf("ReadFile = %q, %v", got, err)
 	}
-	if _, err := f.ReadFile(ctx, repoA, mainBranch, "missing.yaml"); !errors.Is(err, ErrFileNotFound) {
+	if _, err := f.ReadFile(ctx, repoA, mainBranch, "missing.yaml"); !errors.Is(err, forge.ErrFileNotFound) {
 		t.Errorf("missing file: want ErrFileNotFound, got %v", err)
 	}
-	f.Fail[OpReadFile] = &AuthError{Op: OpReadFile, Status: 401}
-	if _, err := f.ReadFile(ctx, repoA, mainBranch, ".sops.yaml"); !errors.Is(err, ErrAuth) {
+	f.Fail[forge.OpReadFile] = &forge.AuthError{Op: forge.OpReadFile, Status: 401}
+	if _, err := f.ReadFile(ctx, repoA, mainBranch, ".sops.yaml"); !errors.Is(err, forge.ErrAuth) {
 		t.Errorf("Fail: want ErrAuth, got %v", err)
 	}
 }
 
 // readAll lists dir at ref and reads every listed file at ref.
-func readAll(t *testing.T, f *Fake, ref, dir string) map[string]string {
+func readAll(t *testing.T, f *Remote, ref, dir string) map[string]string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	paths, err := f.ListFiles(ctx, repoA, ref, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -495,9 +496,9 @@ func TestFakeReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 		orgA, orgB, movedA = "orgs/a.yaml", "orgs/b.yaml", "orgs/moved/a.yaml"
 		contentA           = "org a"
 	)
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{orgA: []byte(contentA), orgB: []byte("org b")})
-	ctx := context.Background()
+	ctx := t.Context()
 	sha, err := f.Head(ctx, repoA, mainBranch)
 	if err != nil {
 		t.Fatal(err)
@@ -533,10 +534,10 @@ func TestFakeReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 }
 
 func TestFakeCommitKeepsItsContentWhenTheCallerReusesTheBuffer(t *testing.T) {
-	f := NewFake()
+	f := NewRemote()
 	buf := []byte("first")
 	f.AddBranch(repoA, mainBranch, map[string][]byte{oneFile: buf})
-	ctx := context.Background()
+	ctx := t.Context()
 	sha, err := f.Head(ctx, repoA, mainBranch)
 	if err != nil {
 		t.Fatal(err)
@@ -551,31 +552,31 @@ func TestFakeCommitKeepsItsContentWhenTheCallerReusesTheBuffer(t *testing.T) {
 }
 
 func TestFakeReadAtAMissingCommitIsNotFound(t *testing.T) {
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{readme: []byte("a")})
 	f.AddBranch(repoB, mainBranch, map[string][]byte{readme: []byte("b")})
-	ctx := context.Background()
+	ctx := t.Context()
 	otherRepos, err := f.Head(ctx, repoB, mainBranch)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, ref := range []string{strings.Repeat("0", 40), otherRepos} {
-		if _, err := f.ReadFile(ctx, repoA, ref, readme); !errors.Is(err, ErrFileNotFound) {
+		if _, err := f.ReadFile(ctx, repoA, ref, readme); !errors.Is(err, forge.ErrFileNotFound) {
 			t.Errorf("ReadFile at %s: want ErrFileNotFound, got %v", ref, err)
 		}
-		if _, err := f.ListFiles(ctx, repoA, ref, "orgs"); !errors.Is(err, ErrFileNotFound) {
+		if _, err := f.ListFiles(ctx, repoA, ref, "orgs"); !errors.Is(err, forge.ErrFileNotFound) {
 			t.Errorf("ListFiles at %s: want ErrFileNotFound, got %v", ref, err)
 		}
 	}
 	// A missing branch keeps the error it gave before.
-	if _, err := f.ReadFile(ctx, repoA, "gone", readme); err == nil || errors.Is(err, ErrFileNotFound) || !strings.Contains(err.Error(), "has no branch") {
+	if _, err := f.ReadFile(ctx, repoA, "gone", readme); err == nil || errors.Is(err, forge.ErrFileNotFound) || !strings.Contains(err.Error(), "has no branch") {
 		t.Errorf("ReadFile at a missing branch: want the missing-branch error, got %v", err)
 	}
 	if _, err := f.Head(ctx, repoA, "gone"); err == nil || !strings.Contains(err.Error(), "has no branch") {
 		t.Errorf("Head of a missing branch: want the missing-branch error, got %v", err)
 	}
 	boom := errors.New("boom")
-	f.Fail[OpHead] = boom
+	f.Fail[forge.OpHead] = boom
 	if _, err := f.Head(ctx, repoA, mainBranch); !errors.Is(err, boom) {
 		t.Errorf("Fail[OpHead]: want boom, got %v", err)
 	}
@@ -583,21 +584,21 @@ func TestFakeReadAtAMissingCommitIsNotFound(t *testing.T) {
 
 func TestMergedFilesTellsTheMergeThatRemovedAFileFromOneThatDidNot(t *testing.T) {
 	const orgFile = "organizations/acme.yaml"
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{orgFile: []byte("kind: Organization"), readme: []byte("hello")})
-	ctx := context.Background()
-	var lister MergedFilesLister = f
+	ctx := t.Context()
+	var lister forge.MergedFilesLister = f
 
 	deletion := opened(t, f, "delete-acme", map[string][]byte{orgFile: nil})
-	if err := Merge(ctx, f, deletion, true); err != nil {
+	if err := forge.Merge(ctx, f, deletion, true); err != nil {
 		t.Fatal(err)
 	}
 	// Merged after the deletion: the base lacks the file, but this merge did not remove it.
 	other := opened(t, f, "other", map[string][]byte{readme: []byte("changed")})
-	if err := Merge(ctx, f, other, true); err != nil {
+	if err := forge.Merge(ctx, f, other, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.ReadFile(ctx, repoA, mainBranch, orgFile); !errors.Is(err, ErrFileNotFound) {
+	if _, err := f.ReadFile(ctx, repoA, mainBranch, orgFile); !errors.Is(err, forge.ErrFileNotFound) {
 		t.Fatalf("the base still carries %s: %v", orgFile, err)
 	}
 
@@ -605,30 +606,30 @@ func TestMergedFilesTellsTheMergeThatRemovedAFileFromOneThatDidNot(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !Removes(got, orgFile) {
+	if !forge.Removes(got, orgFile) {
 		t.Errorf("the deletion's listing does not remove %s: %+v", orgFile, got)
 	}
 	got, err = lister.MergedFiles(ctx, other)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if Removes(got, orgFile) {
+	if forge.Removes(got, orgFile) {
 		t.Errorf("the other merge's listing removes %s: %+v", orgFile, got)
 	}
-	if want := []FileChange{{Path: readme, Kind: FileModified}}; !slices.Equal(got, want) {
+	if want := []forge.FileChange{{Path: readme, Kind: forge.FileModified}}; !slices.Equal(got, want) {
 		t.Errorf("the other merge's listing = %+v, want %+v", got, want)
 	}
 }
 
 func TestMergedFilesNamesEveryKindSortedByPath(t *testing.T) {
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{
 		readme:    []byte("hello"),
 		oldFile:   []byte("old"),
 		movedFile: []byte("package moved"),
 		"same.go": []byte("package same"),
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	pr := opened(t, f, featureBranch, map[string][]byte{
 		readme:           []byte("changed"),
 		oldFile:          nil,
@@ -638,18 +639,18 @@ func TestMergedFilesNamesEveryKindSortedByPath(t *testing.T) {
 		"same.go":        []byte("package same"),
 		"untouched.txt":  nil,
 	})
-	if err := Merge(ctx, f, pr, true); err != nil {
+	if err := forge.Merge(ctx, f, pr, true); err != nil {
 		t.Fatal(err)
 	}
 	got, err := f.MergedFiles(ctx, pr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []FileChange{
-		{Path: readme, Kind: FileModified},
-		{Path: oneFile, Kind: FileAdded},
-		{Path: oldFile, Kind: FileRemoved},
-		{Path: "z/" + movedFile, Kind: FileRenamed, PreviousPath: movedFile},
+	want := []forge.FileChange{
+		{Path: readme, Kind: forge.FileModified},
+		{Path: oneFile, Kind: forge.FileAdded},
+		{Path: oldFile, Kind: forge.FileRemoved},
+		{Path: "z/" + movedFile, Kind: forge.FileRenamed, PreviousPath: movedFile},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("MergedFiles = %+v, want %+v", got, want)
@@ -658,22 +659,22 @@ func TestMergedFilesNamesEveryKindSortedByPath(t *testing.T) {
 
 func TestMergedFilesRefusesAPullRequestThatIsNotMerged(t *testing.T) {
 	f, _, _ := fixture(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	open := opened(t, f, featureBranch, map[string][]byte{oneFile: []byte("a")})
-	if _, err := f.MergedFiles(ctx, open); !errors.Is(err, ErrNotMerged) {
+	if _, err := f.MergedFiles(ctx, open); !errors.Is(err, forge.ErrNotMerged) {
 		t.Errorf("open: want ErrNotMerged, got %v", err)
 	}
 	if err := f.Close(ctx, open, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.MergedFiles(ctx, open); !errors.Is(err, ErrNotMerged) {
+	if _, err := f.MergedFiles(ctx, open); !errors.Is(err, forge.ErrNotMerged) {
 		t.Errorf("closed: want ErrNotMerged, got %v", err)
 	}
-	if _, err := f.MergedFiles(ctx, PullRequest{Repository: repoA, Number: 99}); err == nil || errors.Is(err, ErrNotMerged) {
+	if _, err := f.MergedFiles(ctx, forge.PullRequest{Repository: repoA, Number: 99}); err == nil || errors.Is(err, forge.ErrNotMerged) {
 		t.Errorf("unknown: want an error that is not ErrNotMerged, got %v", err)
 	}
-	f.Fail[OpMergedFiles] = &AuthError{Op: OpMergedFiles, Status: 401}
-	if _, err := f.MergedFiles(ctx, open); !errors.Is(err, ErrAuth) {
+	f.Fail[forge.OpMergedFiles] = &forge.AuthError{Op: forge.OpMergedFiles, Status: 401}
+	if _, err := f.MergedFiles(ctx, open); !errors.Is(err, forge.ErrAuth) {
 		t.Errorf("Fail: want ErrAuth, got %v", err)
 	}
 }
@@ -683,14 +684,14 @@ const movedFile = "moved.go"
 
 func TestMergedFilesListsOnlyItsOwnChangeAfterAnotherMerge(t *testing.T) {
 	const orgA, orgB = "organizations/a.yaml", "organizations/b.yaml"
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{orgA: []byte("a"), orgB: []byte("b")})
-	ctx := context.Background()
+	ctx := t.Context()
 	// Both branches are cut from the same base; a merges first.
 	a := opened(t, f, "delete-a", map[string][]byte{orgA: nil})
 	b := opened(t, f, "delete-b", map[string][]byte{orgB: nil})
-	for _, pr := range []PullRequest{a, b} {
-		if err := Merge(ctx, f, pr, true); err != nil {
+	for _, pr := range []forge.PullRequest{a, b} {
+		if err := forge.Merge(ctx, f, pr, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -698,37 +699,37 @@ func TestMergedFilesListsOnlyItsOwnChangeAfterAnotherMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []FileChange{{Path: orgB, Kind: FileRemoved}}; !slices.Equal(got, want) {
+	if want := []forge.FileChange{{Path: orgB, Kind: forge.FileRemoved}}; !slices.Equal(got, want) {
 		t.Errorf("MergedFiles(b) = %+v, want %+v", got, want)
 	}
 }
 
 func TestRemovesCountsARenameFromThePath(t *testing.T) {
-	changes := []FileChange{
-		{Path: "z/" + movedFile, Kind: FileRenamed, PreviousPath: movedFile},
-		{Path: oldFile, Kind: FileRemoved},
-		{Path: readme, Kind: FileModified},
+	changes := []forge.FileChange{
+		{Path: "z/" + movedFile, Kind: forge.FileRenamed, PreviousPath: movedFile},
+		{Path: oldFile, Kind: forge.FileRemoved},
+		{Path: readme, Kind: forge.FileModified},
 	}
 	for path, want := range map[string]bool{movedFile: true, oldFile: true, "z/" + movedFile: false, readme: false} {
-		if got := Removes(changes, path); got != want {
+		if got := forge.Removes(changes, path); got != want {
 			t.Errorf("Removes(%s) = %v, want %v", path, got, want)
 		}
 	}
 }
 
 func TestMergedFilesPairsNoEmptyFileAsARename(t *testing.T) {
-	f := NewFake()
+	f := NewRemote()
 	f.AddBranch(repoA, mainBranch, map[string][]byte{oldFile: {}})
-	ctx := context.Background()
+	ctx := t.Context()
 	pr := opened(t, f, featureBranch, map[string][]byte{oldFile: nil, oneFile: {}})
-	if err := Merge(ctx, f, pr, true); err != nil {
+	if err := forge.Merge(ctx, f, pr, true); err != nil {
 		t.Fatal(err)
 	}
 	got, err := f.MergedFiles(ctx, pr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []FileChange{{Path: oneFile, Kind: FileAdded}, {Path: oldFile, Kind: FileRemoved}}; !slices.Equal(got, want) {
+	if want := []forge.FileChange{{Path: oneFile, Kind: forge.FileAdded}, {Path: oldFile, Kind: forge.FileRemoved}}; !slices.Equal(got, want) {
 		t.Errorf("MergedFiles = %+v, want %+v", got, want)
 	}
 }

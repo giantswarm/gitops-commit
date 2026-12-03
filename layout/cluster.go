@@ -11,8 +11,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target"
+	"github.com/giantswarm/gitops-commit/target/flux"
 )
 
 // A new workload cluster lives where a gitops-template repository keeps
@@ -36,19 +38,14 @@ const (
 	WorkloadClustersDirectory = "workload-clusters"
 )
 
-var (
-	// ErrNotReconciled: the Organization carries no Flux Kustomization, so
-	// no repository owns it.
-	ErrNotReconciled = errors.New("not reconciled by a Flux Kustomization")
-	// ErrNoOrganization: the root has no directory for the organization.
-	ErrNoOrganization = errors.New("no organization directory")
-)
+// ErrNoOrganization: the root has no directory for the organization.
+var ErrNoOrganization = errors.New("no organization directory")
 
 // ClusterReader is what a cluster's plan reads of the base branch: files,
 // and the files under a directory.
 type ClusterReader interface {
-	commit.Reader
-	commit.Lister
+	forge.Reader
+	forge.Lister
 }
 
 // Cluster is a new workload cluster's place in the repository that owns its
@@ -59,7 +56,7 @@ type Cluster struct {
 	provenance.Location
 	// Owner is the Organization's Kustomization; the cluster's Kustomization
 	// takes its source, service account, interval, timeout and keys.
-	Owner provenance.Kustomization
+	Owner flux.Kustomization
 	// Installation names the cluster's Kustomization,
 	// <installation>-clusters-<cluster>.
 	Installation string
@@ -67,26 +64,21 @@ type Cluster struct {
 	Name         string
 }
 
-// NewCluster places the cluster name of organization on installation: the
-// Organization is reconciled by the Kustomization ownerNamespace/ownerName
-// (its kustomize.toolkit.fluxcd.io labels) among the Flux objects. An
-// Organization without one is ErrNotReconciled; one whose Kustomization
-// does not build from a GitHub branch is refused with Resolve's error.
-func NewCluster(flux provenance.Flux, ownerNamespace, ownerName, installation, organization, name string) (Cluster, error) {
+// NewCluster places the cluster name of organization on installation, under
+// owner: the target of the Organization object, as a flux.Resolver resolves
+// it. A target whose controller is not a Flux Kustomization is refused with
+// flux.ErrUnknownObject.
+func NewCluster(owner target.Target, installation, organization, name string) (Cluster, error) {
 	for _, s := range []struct{ what, value string }{{"installation", installation}, {"organization", organization}, {"cluster", name}} {
 		if !segment(s.value) {
 			return Cluster{}, fmt.Errorf("layout: %s name %q is not one path segment", s.what, s.value)
 		}
 	}
-	if ownerName == "" {
-		return Cluster{}, fmt.Errorf("organization %s: %w", organization, ErrNotReconciled)
-	}
-	loc, err := flux.Resolve(ownerNamespace, ownerName)
+	ks, err := flux.KustomizationOf(owner.Controller)
 	if err != nil {
 		return Cluster{}, fmt.Errorf("organization %s: %w", organization, err)
 	}
-	owner, _ := flux.FindKustomization(ownerNamespace, ownerName)
-	return Cluster{Location: loc, Owner: owner, Installation: installation, Organization: organization, Name: name}, nil
+	return Cluster{Location: owner.Location, Owner: ks, Installation: installation, Organization: organization, Name: name}, nil
 }
 
 // OrganizationPath is the organization's directory, repository-relative.
@@ -203,16 +195,20 @@ func (c Cluster) plan(p *Plan) *ClusterPlan {
 // the entry out; the file stays when its last entry goes.
 func (b *builder) clusterEntry(c Cluster, listed bool) error {
 	kpath := path.Join(c.Directory().Directory, KustomizationFile)
-	old, err := b.read(kpath)
+	existing, err := b.kustomizationOf(c.Directory().Directory)
 	if err != nil {
 		return err
+	}
+	var old []byte
+	if existing != nil {
+		kpath, old = existing.path, existing.content
 	}
 	entries, err := Resources(old)
 	if err != nil {
 		return fmt.Errorf("%s in %s: %w", kpath, c.Repository, err)
 	}
 	entry := c.Name + ".yaml"
-	isEntry := func(r string) bool { return strings.TrimPrefix(r, "./") == entry }
+	isEntry := func(r string) bool { return path.Clean(r) == entry }
 	if slices.ContainsFunc(entries, isEntry) == listed {
 		return nil
 	}
@@ -231,12 +227,13 @@ func (b *builder) clusterEntry(c Cluster, listed bool) error {
 
 // fluxKustomization renders the cluster's Flux Kustomization: it builds the
 // cluster's directory from the Organization's source with its service
-// account, interval, timeout and keys (spec.decryption), prunes, and substitutes
-// nothing — postBuild would rewrite ${…} in a person's values.
+// account, interval, timeout and decryption configuration, prunes, and
+// substitutes nothing because postBuild would rewrite ${…} in the caller's values.
 func (c Cluster) fluxKustomization() ([]byte, error) {
-	type keys struct {
-		Provider  string            `yaml:"provider"`
-		SecretRef map[string]string `yaml:"secretRef,omitempty"`
+	type decryption struct {
+		Provider           string            `yaml:"provider"`
+		SecretRef          map[string]string `yaml:"secretRef,omitempty"`
+		ServiceAccountName string            `yaml:"serviceAccountName,omitempty"`
 	}
 	type sourceRef struct {
 		Kind      string `yaml:"kind"`
@@ -244,13 +241,13 @@ func (c Cluster) fluxKustomization() ([]byte, error) {
 		Namespace string `yaml:"namespace,omitempty"`
 	}
 	type spec struct {
-		Keys               *keys     `yaml:"decryption,omitempty"`
-		Interval           string    `yaml:"interval,omitempty"`
-		Path               string    `yaml:"path"`
-		Prune              bool      `yaml:"prune"`
-		ServiceAccountName string    `yaml:"serviceAccountName,omitempty"`
-		SourceRef          sourceRef `yaml:"sourceRef"`
-		Timeout            string    `yaml:"timeout,omitempty"`
+		Decryption         *decryption `yaml:"decryption,omitempty"`
+		Interval           string      `yaml:"interval,omitempty"`
+		Path               string      `yaml:"path"`
+		Prune              bool        `yaml:"prune"`
+		ServiceAccountName string      `yaml:"serviceAccountName,omitempty"`
+		SourceRef          sourceRef   `yaml:"sourceRef"`
+		Timeout            string      `yaml:"timeout,omitempty"`
 	}
 	type metadata struct {
 		Name      string `yaml:"name"`
@@ -265,10 +262,10 @@ func (c Cluster) fluxKustomization() ([]byte, error) {
 		SourceRef:          sourceRef{Kind: c.Owner.SourceRef.Kind, Name: c.Owner.SourceRef.Name, Namespace: c.Owner.SourceRef.Namespace},
 		Timeout:            c.Owner.Timeout,
 	}
-	if k := c.Owner.Keys; k != nil {
-		s.Keys = &keys{Provider: k.Provider}
-		if k.SecretRef != "" {
-			s.Keys.SecretRef = map[string]string{"name": k.SecretRef}
+	if configuration := c.Owner.Decryption; configuration != nil {
+		s.Decryption = &decryption{Provider: configuration.Provider, ServiceAccountName: configuration.ServiceAccountName}
+		if configuration.SecretRef != "" {
+			s.Decryption.SecretRef = map[string]string{"name": configuration.SecretRef}
 		}
 	}
 	var buf bytes.Buffer

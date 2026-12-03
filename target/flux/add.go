@@ -1,4 +1,4 @@
-package provenance
+package flux
 
 import (
 	"errors"
@@ -13,14 +13,15 @@ const (
 )
 
 // ErrUnknownObject is returned by Add for an object that is neither a Flux
-// Kustomization nor a Flux GitRepository.
+// Kustomization nor a Flux GitRepository, and by KustomizationOf for a
+// controller that is not a Flux Kustomization.
 var ErrUnknownObject = errors.New("not a flux kustomization or git repository")
 
 // Add records one decoded Kubernetes object (the shape of `kubectl get -o
 // json`, or an unstructured object's content) as a Kustomization or
 // GitRepository. Any other apiVersion/kind is an error: the caller hands over
 // the Flux objects it read, nothing else.
-func (f *Flux) Add(obj map[string]any) error {
+func (f *Objects) Add(obj map[string]any) error {
 	apiVersion := stringAt(obj, "apiVersion")
 	group, _, _ := strings.Cut(apiVersion, "/")
 	kind := stringAt(obj, "kind")
@@ -44,7 +45,7 @@ func (f *Flux) Add(obj map[string]any) error {
 			Interval:           stringAt(obj, "spec", "interval"),
 			Timeout:            stringAt(obj, "spec", "timeout"),
 			Prune:              boolAt(obj, "spec", "prune"),
-			Keys:               keysAt(obj),
+			Decryption:         decryptionAt(obj),
 		})
 	case group == sourceGroup && kind == KindGitRepository:
 		f.GitRepositories = append(f.GitRepositories, GitRepository{
@@ -59,13 +60,17 @@ func (f *Flux) Add(obj map[string]any) error {
 	return nil
 }
 
-// keysAt returns the object's spec.decryption, nil when it has none.
-func keysAt(obj map[string]any) *Keys {
+// decryptionAt returns the object's spec.decryption, nil when it has none.
+func decryptionAt(obj map[string]any) *Decryption {
 	provider := stringAt(obj, "spec", "decryption", "provider")
 	if provider == "" {
 		return nil
 	}
-	return &Keys{Provider: provider, SecretRef: stringAt(obj, "spec", "decryption", "secretRef", "name")}
+	return &Decryption{
+		Provider:           provider,
+		SecretRef:          stringAt(obj, "spec", "decryption", "secretRef", "name"),
+		ServiceAccountName: stringAt(obj, "spec", "decryption", "serviceAccountName"),
+	}
 }
 
 // boolAt returns the bool at the nested keys, false when absent or not a bool.

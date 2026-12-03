@@ -1,12 +1,16 @@
-// Package commit lands rendered files in GitOps repositories as the person: a
-// branch, one commit per repository, the pull request carrying the caller's
-// text, and the merge once the caller says approved and the checks are green.
+// Package forge is the Git host the module writes to. It lands rendered
+// files with the caller's identity: a branch, one commit per repository, the
+// pull request carrying the caller's text, and the merge once the caller says
+// approved and the checks are green.
+// It holds what every host shares; each host's Remote lives in its own
+// package (forge/github), and forge/forgetest is the in-process Remote for
+// tests.
 //
-// The module holds no token. A Remote is built from the token the caller
-// supplies (for the managers: the person's user token of the manager's App),
-// and a token GitHub refuses surfaces as ErrAuth carrying the HTTP status; the
-// callers turn it into their sign-in answer. Nothing is retried with another
-// token, nothing is logged, and no error carries file content.
+// A Remote uses the Git host credential supplied by the caller. The package
+// does not obtain credentials or manage sign-in. Authentication and permission
+// refusals surface as ErrAuth carrying the HTTP status; the caller decides how
+// to respond. Nothing is retried with another identity, nothing is logged, and
+// no error carries file content.
 //
 // # Reading one revision
 //
@@ -16,14 +20,15 @@
 // file the commit moved reads as ErrFileNotFound, and its new path is not in
 // the list. To read one consistent revision, resolve the head once and pass
 // the SHA to every call. gh is a value that implements HeadReader, Lister and
-// Reader, such as *GitHub or *Fake (Remote has none of the three):
+// Reader, such as *github.Remote or *forgetest.Remote (Remote has none of
+// the three):
 //
 //	sha, err := gh.Head(ctx, repo, "main")
 //	paths, err := gh.ListFiles(ctx, repo, sha, dir)
 //	for _, p := range paths {
 //		content, err := gh.ReadFile(ctx, repo, sha, p)
 //	}
-package commit
+package forge
 
 import (
 	"context"
@@ -93,8 +98,9 @@ type Status struct {
 	Checks  CheckState
 }
 
-// Remote is the git hosting the package talks to: GitHub in production, Fake
-// in tests. Every operation acts with the token the Remote was built from.
+// Remote is the Git host the package talks to: github.Remote in production,
+// forgetest.Remote in tests. Every operation acts with the token the Remote
+// was built from.
 type Remote interface {
 	// CreateBranch creates branch from base. A branch that exists is brought
 	// up to date: base is merged into it when it is behind (a merge commit,
@@ -109,11 +115,11 @@ type Remote interface {
 	OpenPullRequest(ctx context.Context, repo Repository, head, base, title, body string) (PullRequest, error)
 	// Status reads the pull request's head, merged flag, review and check state.
 	Status(ctx context.Context, pr PullRequest) (Status, error)
-	// Approve submits an approving review on the pull request as the person —
+	// Approve submits an approving review on the pull request with the caller's identity —
 	// the identity the remote was built with. GitHub refuses a review by the
 	// pull request's own author; callers check the author before the call.
 	Approve(ctx context.Context, pr PullRequest, body string) error
-	// Merge merges the pull request as the person, refusing when the head is not pr.HeadSHA.
+	// Merge merges the pull request with the caller's identity, refusing when the head is not pr.HeadSHA.
 	Merge(ctx context.Context, pr PullRequest) error
 	// FindPullRequest returns the open pull request whose head is head, and whether there is one.
 	FindPullRequest(ctx context.Context, repo Repository, head string) (PullRequest, bool, error)
@@ -140,7 +146,7 @@ type Remote interface {
 // Reader reads a repository's files at a branch or a commit: what a caller
 // renders against before it lands a change — the kustomization.yaml it
 // extends, the .sops.yaml it encrypts for, whether a file it would remove
-// exists. GitHub and Fake implement it.
+// exists. github.Remote and forgetest.Remote implement it.
 //
 // ref is a branch name, read at the branch's head when the call runs, or a
 // full commit SHA (from HeadReader.Head), read at that commit. Two calls with
@@ -155,38 +161,23 @@ type Reader interface {
 
 // Lister lists a directory of a repository at a branch or a commit: what a
 // caller removes as a whole (a workload cluster's directory) or checks is
-// there before it writes into it. GitHub and Fake implement it. ref is read
+// there before it writes into it. github.Remote and forgetest.Remote implement it. ref is read
 // as Reader reads it.
 type Lister interface {
 	// ListFiles returns the repository-relative paths of every file under
 	// dir at ref, recursively and sorted; none when ref carries no such
-	// directory. A commit SHA the repository does not have is
-	// ErrFileNotFound.
+	// directory. An empty dir lists the repository root. A commit SHA the
+	// repository does not have is ErrFileNotFound.
 	ListFiles(ctx context.Context, repo Repository, ref, dir string) ([]string, error)
 }
 
 // HeadReader resolves a branch's head to its commit SHA, so that a caller
 // reads one revision: Head once, then every ListFiles and ReadFile at the SHA
 // it returns. A commit that lands on the branch after Head changes nothing
-// those calls read. GitHub and Fake implement it.
+// those calls read. github.Remote and forgetest.Remote implement it.
 type HeadReader interface {
 	// Head returns the SHA of the commit at the head of branch.
 	Head(ctx context.Context, repo Repository, branch string) (string, error)
-}
-
-// isCommitSHA reports whether ref has the shape of a full commit SHA: 40
-// hexadecimal digits. A ref of that shape that names no branch and no commit
-// is a missing commit, ErrFileNotFound.
-func isCommitSHA(ref string) bool {
-	if len(ref) != 40 {
-		return false
-	}
-	for _, c := range ref {
-		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
-			return false
-		}
-	}
-	return true
 }
 
 // ChangeKind is what a merged pull request did to one file.
@@ -221,7 +212,7 @@ func Removes(changes []FileChange, path string) bool {
 
 // MergedFilesLister lists what a merged pull request changed: what a caller
 // checks before it acts on a merge — that this merge, and not another one,
-// removed a given file. GitHub and Fake implement it.
+// removed a given file. github.Remote and forgetest.Remote implement it.
 type MergedFilesLister interface {
 	// MergedFiles returns the files the merged pull request added, modified,
 	// removed or renamed, sorted by path; ErrNotMerged when the pull request
@@ -233,7 +224,7 @@ type MergedFilesLister interface {
 // PrefixFinder finds the open pull requests of a family of branches: what a
 // caller checks before it writes when each write gets its own branch, a
 // stable prefix and a suffix of its own, and a second write must wait while
-// a pull request of the family is open. GitHub and Fake implement it.
+// a pull request of the family is open. github.Remote and forgetest.Remote implement it.
 type PrefixFinder interface {
 	// FindPullRequestsByPrefix returns every open pull request of repo whose
 	// head branch is in repo itself (never a fork's branch of that name) and
@@ -248,7 +239,7 @@ type PrefixFinder interface {
 	FindPullRequestsByPrefix(ctx context.Context, repo Repository, prefix string) ([]PullRequest, error)
 }
 
-// Operation names of the remote calls, carried by AuthError and by Fake.Fail.
+// Operation names of the remote calls, carried by AuthError and by forgetest.Remote.Fail.
 const (
 	OpCreateBranch    = "create branch"
 	OpCommit          = "commit"
@@ -265,11 +256,12 @@ const (
 	OpListFiles       = "list files"
 	OpHead            = "read branch head"
 	OpMergedFiles     = "list merged files"
+	OpReadRepository  = "read repository"
 )
 
 var (
-	// ErrAuth: the remote refused the caller's token (401 or 403). The callers
-	// answer with their sign-in flow; the module neither retries nor substitutes.
+	// ErrAuth: the remote refused authentication or permission (401 or 403).
+	// The module neither retries nor substitutes an identity.
 	ErrAuth = errors.New("token refused")
 	// ErrInvalidRequest: the request lacks a branch or a title.
 	ErrInvalidRequest = errors.New("request needs a branch and a title")
@@ -300,33 +292,6 @@ var (
 	ErrFileNotFound = errors.New("no such file")
 )
 
-// updateMessage is the message of the merge commit that brings an existing
-// branch up to date with its base, the same on every Remote.
-func updateMessage(branch, base string) string {
-	return fmt.Sprintf("Merge branch '%s' into %s", base, branch)
-}
-
-// staleBranch is ErrStaleBranch from op naming the branch and, when it has one, its
-// open pull request (prURL empty otherwise).
-func staleBranch(op string, repo Repository, branch, base, prURL string) error {
-	if prURL == "" {
-		return fmt.Errorf("%s: %w: %s@%s behind %s, no open pull request", op, ErrStaleBranch, repo, branch, base)
-	}
-	return fmt.Errorf("%s: %w: %s@%s behind %s, pull request %s", op, ErrStaleBranch, repo, branch, base, prURL)
-}
-
-// revertBranch, revertTitle and revertMessage name what Revert makes, the same
-// on every Remote. The "revert:" prefix keeps the title past a semantic pull
-// request check.
-func revertBranch(pr PullRequest) string { return fmt.Sprintf("revert-%d-%s", pr.Number, pr.Head) }
-func revertTitle(title string) string    { return fmt.Sprintf("revert: Revert %q", title) }
-func revertMessage(pr PullRequest, title, body string) string {
-	return fmt.Sprintf("Revert %q (#%d)\n\n%s", title, pr.Number, body)
-}
-
-// errRevertNotMerged is Revert's refusal of a pull request that is not merged.
-var errRevertNotMerged = fmt.Errorf("revert refused: %w", ErrNotMerged)
-
 // AuthError is ErrAuth with the status the remote answered and the operation
 // it refused. errors.Is(err, ErrAuth) matches it.
 type AuthError struct {
@@ -335,7 +300,7 @@ type AuthError struct {
 }
 
 func (e *AuthError) Error() string {
-	return fmt.Sprintf("%s: %v (github status %d)", e.Op, ErrAuth, e.Status)
+	return fmt.Sprintf("%s: %v (HTTP status %d)", e.Op, ErrAuth, e.Status)
 }
 
 // Unwrap makes errors.Is(err, ErrAuth) true.
@@ -373,7 +338,7 @@ func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]
 	return prs, nil
 }
 
-// Merge merges the pull request as the person. It is refused before the caller
+// Merge merges the pull request with the caller's identity. It is refused before the caller
 // says approved (ErrNotApproved, no remote call), before every check on the
 // head is green (ErrChecksPending, ErrChecksFailed; a head without checks has
 // nothing to wait for) and when the head is not the commit the caller saw
@@ -440,4 +405,15 @@ func groupByRepository(changes []Change) ([]group, error) {
 		return strings.Compare(a.repo.String(), b.repo.String())
 	})
 	return groups, nil
+}
+
+// Write reports whether the operation is a recognized repository write.
+// Unknown operations return false, which does not establish read access.
+func (e *AuthError) Write() bool {
+	switch e.Op {
+	case OpCreateBranch, OpCommit, OpOpenPullRequest, OpMerge, OpApprove, OpEnableAutoMerge, OpClose, OpRevert:
+		return true
+	default:
+		return false
+	}
 }
