@@ -16,7 +16,7 @@ const preEncryptedKey = "fake-pre-encrypted-key-not-a-secret"
 
 // preEncrypted is qwen's Secret encrypted by another party for recipient,
 // the way a credential service hands it to a manager.
-func preEncrypted(t *testing.T, name string, recipients ...*age.X25519Identity) []byte {
+func preEncrypted(t *testing.T, name string, recipients ...*age.HybridIdentity) []byte {
 	t.Helper()
 	keys := make([]string, len(recipients))
 	for i, r := range recipients {
@@ -78,7 +78,7 @@ func TestBuildEncryptedReplacesOnlyWhenAsked(t *testing.T) {
 
 func TestBuildEncryptedRefuses(t *testing.T) {
 	cfg, identity := sopsYAMLWithIdentity(t, "clusters/.*(secret|credential|secrets/).*")
-	stranger, err := age.GenerateX25519Identity()
+	stranger, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

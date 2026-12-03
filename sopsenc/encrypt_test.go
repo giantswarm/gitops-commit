@@ -51,19 +51,19 @@ func keyPair(half Half, placeholder string) Generated {
 
 // fixture is a fresh age key pair with the testdata .sops.yaml encrypting for it.
 type fixture struct {
-	identity  *age.X25519Identity
-	other     *age.X25519Identity
+	identity  *age.HybridIdentity
+	other     *age.HybridIdentity
 	sopsYAML  []byte
 	encryptor *Encryptor
 }
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	identity, err := age.GenerateX25519Identity()
+	identity, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := age.GenerateX25519Identity()
+	other, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func newFixture(t *testing.T) fixture {
 
 // decrypt is the test's own decryption with the fixture's private key; the
 // package under test has none.
-func decrypt(t *testing.T, ciphertext []byte, identity *age.X25519Identity) []byte {
+func decrypt(t *testing.T, ciphertext []byte, identity fmt.Stringer) []byte {
 	t.Helper()
 	store := &yaml.Store{}
 	tree, err := store.LoadEncryptedFile(ciphertext)
