@@ -224,7 +224,7 @@ func (b *builder) clusterEntry(c Cluster, listed bool) error {
 // fluxKustomization renders the cluster's Flux Kustomization: it builds the
 // cluster's directory from the Organization's source with its service
 // account, interval, timeout and keys (spec.decryption), prunes, and substitutes
-// nothing — postBuild would rewrite ${…} in a person's values.
+// nothing — postBuild would rewrite ${…} in the caller's values.
 func (c Cluster) fluxKustomization() ([]byte, error) {
 	type keys struct {
 		Provider  string            `yaml:"provider"`

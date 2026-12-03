@@ -1,6 +1,6 @@
 # gitops-commit
 
-Go module that lands rendered files in GitOps repositories as the person: where a change goes (Flux today), SOPS encryption for the repository's recipients, branch, commit, pull request and merge.
+Go module that lands rendered files in GitOps repositories with the caller's identity: where a change goes (Flux today), SOPS encryption for the repository's recipients, branch, commit, pull request and merge.
 
 ## Packages
 
