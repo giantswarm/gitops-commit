@@ -26,4 +26,6 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - name: Run envtest suite
+        env:
+          KUBEBUILDER_ATTACH_CONTROL_PLANE_OUTPUT: 'true'
         run: make test-envtest
