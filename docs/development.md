@@ -76,6 +76,12 @@ Generated secrets appear only in encrypted output. The public half of a key pair
 
 The dry run and object rendering both use `manifest.Desired`, so both operate on the same normalized object.
 
+#### Deleting an object in two steps
+
+A pull request removes an object's file; once it merged, the caller deletes the live object when its controller does not prune, or confirms the deletion. Before that second step, `DefiningFiles(ctx, r, repo, ref, dir, obj)` returns every file under `dir` that still defines the object or may define it, so Flux would apply it again. Read `ref` once with `forge.HeadReader.Head` so the list and the reads see one revision, and check with `forge.MergedFilesLister.MergedFiles` and `forge.Removes` that this merge removed the file.
+
+A file defines the object when one of its YAML or JSON documents, or an item of a List, has the object's API group, kind and name, and its namespace or none. A SOPS-encrypted or `${…}`-substituted apiVersion, kind, name or namespace may define it. A kustomization file may define it when it renames, patches or generates objects (`namePrefix`, `nameSuffix`, `patches`, `replacements`, `transformers`, `generators`, `helmCharts`, the generators of ConfigMaps and Secrets, `vars`), loads an entry from outside `dir`, holds an encrypted or substituted value, or does not parse. Any other file that does not parse defines nothing.
+
 #### Writer directories
 
 A `Directory` gives a writer its own directory, such as `cluster-manager` or `model-manager`, under the directory built by a Flux Kustomization. It contains one file per object and a `kustomization.yaml` listing those files. `ObjectFile` places each Secret in its own secret file. When a parent `kustomization.yaml` exists, it lists the writer's directory; the layout also works without a parent file.

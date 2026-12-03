@@ -12,6 +12,10 @@ import (
 // take an entry.
 var errNoMapping = errors.New("not a YAML mapping")
 
+// resourcesKey is the kustomization key that lists the files and
+// directories it builds.
+const resourcesKey = "resources"
+
 // newKustomization is the head of a kustomization.yaml the plan creates.
 const newKustomization = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
 
@@ -66,7 +70,7 @@ func WithResources(raw []byte, resources []string) ([]byte, error) {
 		list.Content = append(list.Content, n)
 	}
 	if old == nil {
-		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "resources"}, list)
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: resourcesKey}, list)
 	} else {
 		if old.Kind == yaml.SequenceNode {
 			list.Style = old.Style
@@ -108,7 +112,7 @@ func mapping(raw []byte) (*yaml.Node, *yaml.Node, error) {
 // the key is absent.
 func resourcesNode(m *yaml.Node) *yaml.Node {
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == "resources" {
+		if m.Content[i].Value == resourcesKey {
 			return m.Content[i+1]
 		}
 	}
