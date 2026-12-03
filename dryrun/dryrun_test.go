@@ -262,3 +262,24 @@ func TestCheckKeepsRefusalsBesideFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckPreservesControllerSettingsAndDropsTracking(t *testing.T) {
+	client, calls := recorder(t, nil)
+	applied := object("ConfigMap", teamNamespace, existingConfigMap)
+	applied.SetLabels(map[string]string{
+		"kustomize.toolkit.fluxcd.io/name":  "apps",
+		"kustomize.toolkit.fluxcd.io/prune": "disabled",
+	})
+	applied.Object["status"] = map[string]any{"phase": "Ready"}
+	if err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{Apply: []*unstructured.Unstructured{applied}}); err != nil {
+		t.Fatal(err)
+	}
+	sent := (*calls)[0].sent
+	if _, exists := sent["status"]; exists {
+		t.Fatal("dry run sent status")
+	}
+	labels := sent["metadata"].(map[string]any)["labels"].(map[string]any)
+	if labels["kustomize.toolkit.fluxcd.io/prune"] != "disabled" || labels["kustomize.toolkit.fluxcd.io/name"] != nil {
+		t.Fatalf("dry run changed desired control metadata or kept tracking: %v", labels)
+	}
+}

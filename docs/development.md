@@ -146,3 +146,11 @@ The `Remote` interface also supports the caller's pull request workflow:
 `committest.NewRemote()`, in `commit/committest`, is an in-process remote for this module's tests and its callers' tests. It implements every remote operation.
 
 The released `commit.NewGitHub`, `NewGitHubWithClient`, options and fake types remain as deprecated wrappers and aliases. The implementation uses one internal set of types so old and new import paths interoperate without import cycles. `AuthError` reports an HTTP status without naming a specific host.
+
+#### Manifest normalization and object files
+
+`manifest.Desired` copies a manifest without status, server-assigned metadata, kubectl's last-applied annotation, or known Flux and Argo CD tracking keys. It preserves user-authored pruning, drift-detection, synchronization, hook, and Secret configuration. It does not reconstruct the original source or remove every defaulted field from a live object.
+
+`layout.ObjectFiles(directory, change, name)` returns writes for `change.Apply` and file removals for `change.Remove`, independently of `change.Prune`. The optional naming function preserves caller-specific filenames; nil uses the object's name. Duplicate paths and incomplete objects are refused. Returned Secret bytes remain plaintext in memory: pass these files through `layout.Build`, which performs SOPS encryption, before committing.
+
+The dry run and object rendering both use `manifest.Desired`, so both operate on the same normalized object.
