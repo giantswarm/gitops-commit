@@ -51,6 +51,7 @@ const (
 	OpListFiles            = commitmodel.OpListFiles
 	OpHead                 = commitmodel.OpHead
 	OpMergedFiles          = commitmodel.OpMergedFiles
+	OpReadRepository       = commitmodel.OpReadRepository
 )
 
 var (

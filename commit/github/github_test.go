@@ -764,3 +764,27 @@ const (
 	updatedHead  = "updated1"
 	revertCommit = "revert2"
 )
+
+func TestCanReadRepository(t *testing.T) {
+	mux, gh := server(t)
+	mux.HandleFunc("GET /api/v3/repos/acme/fleet", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, map[string]any{"full_name": "acme/fleet"})
+	})
+	mux.HandleFunc("GET /api/v3/repos/acme/hidden", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("GET /api/v3/repos/acme/refused", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	for name, want := range map[string]bool{"fleet": true, "hidden": false} {
+		got, err := gh.CanReadRepository(t.Context(), commit.Repository{Owner: repoA.Owner, Name: name})
+		if err != nil || got != want {
+			t.Errorf("CanReadRepository(acme/%s) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	_, err := gh.CanReadRepository(t.Context(), commit.Repository{Owner: repoA.Owner, Name: "refused"})
+	var auth *commit.AuthError
+	if !errors.As(err, &auth) || auth.Op != commit.OpReadRepository || auth.Write() {
+		t.Errorf("CanReadRepository(acme/refused) = %v, want an AuthError for reading the repository", err)
+	}
+}
