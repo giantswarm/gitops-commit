@@ -80,6 +80,15 @@ If a new or replacement secret file cannot be encrypted for the repository, `Bui
 
 Both the writer's and parent's kustomization files are edited as YAML nodes to preserve comments. The writer's kustomization file and its parent entry are removed with the last file.
 
+#### Kustomization files
+
+`Build` keeps the directories it writes buildable by Flux. It refuses with `ErrKustomizationFile`:
+- a writer's directory or parent with more than one of `KustomizationFiles`, since Kustomize refuses such a directory;
+- a writer's directory whose kustomization file has another name than `kustomization.yaml`, since `Build` would write one beside it;
+- a parent whose kustomization file of another name does not list the writer's directory, since Flux would not apply it.
+
+When the parent's kustomization file of another name lists the writer's directory and the directory's last file goes, the directory keeps an empty `kustomization.yaml`: `Build` never edits that file, and Flux would fail on a missing path. When the parent has no kustomization file, `Build` adds `KeepFile` there, so the merge does not remove a path a Flux Kustomization builds.
+
 #### Workload clusters
 
 `NewCluster` creates a `Cluster` from the Flux Kustomization that reconciles its Organization. `BuildCluster` follows the gitops-template layout:

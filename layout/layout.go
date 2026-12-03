@@ -231,12 +231,22 @@ func Build(ctx context.Context, r commit.Reader, dir Directory, write map[string
 			return nil, fmt.Errorf("layout: %s is encrypted but not written", p)
 		}
 	}
+	keepDirectory, err := b.kustomizations()
+	if err != nil {
+		return nil, err
+	}
+	b.keepDirectory = keepDirectory
 	emptied, err := b.directory(write, remove)
 	if err != nil {
 		return nil, err
 	}
 	if err := b.parent(emptied); err != nil {
 		return nil, err
+	}
+	if emptied {
+		if err := b.keepParent(); err != nil {
+			return nil, err
+		}
 	}
 	return b.done(), nil
 }
@@ -261,6 +271,10 @@ type builder struct {
 	base map[string][]byte
 	plan *Plan
 	opts options
+	// keepDirectory keeps the writer's directory with an empty
+	// kustomization.yaml when its last file goes: the parent's kustomization
+	// file of another name lists it, and Build does not change that file.
+	keepDirectory bool
 }
 
 // directory decides the object files and the directory's own
@@ -477,6 +491,14 @@ func (b *builder) kustomization() (emptied bool, err error) {
 		}
 	}
 	slices.Sort(resources)
+	if len(resources) == 0 && b.keepDirectory && old != nil {
+		empty, err := WithResources(old, []string{})
+		if err != nil {
+			return false, fmt.Errorf("%s in %s: %w", kpath, b.dir.Repository, err)
+		}
+		b.put(kpath, old, empty)
+		return false, nil
+	}
 	if len(resources) == 0 {
 		if old != nil {
 			b.plan.changes[kpath] = nil
@@ -504,7 +526,7 @@ func (b *builder) parent(emptied bool) error {
 	if err != nil {
 		return fmt.Errorf("%s in %s: %w", ppath, b.dir.Repository, err)
 	}
-	isDir := func(r string) bool { return strings.TrimSuffix(strings.TrimPrefix(r, "./"), "/") == b.dir.Name }
+	isDir := b.isDirectory
 	has := slices.ContainsFunc(entries, isDir)
 	var updated []byte
 	switch {
