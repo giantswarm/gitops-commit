@@ -80,7 +80,7 @@ The dry run and object rendering both use `manifest.Desired`, so both operate on
 
 A `Directory` gives a writer its own directory, such as `cluster-manager` or `model-manager`, under the directory built by a Flux Kustomization. It contains one file per object and a `kustomization.yaml` listing those files. `ObjectFile` places each Secret in its own secret file. When a parent `kustomization.yaml` exists, it lists the writer's directory; the layout also works without a parent file.
 
-`Build` compares the proposed files with the base branch and produces a plan of added, updated, removed and unchanged files. Its `Change` can be passed to `commit.Open`. Repeating a write whose files are already on the base branch produces no changes, unless it explicitly replaces a secret file.
+`Build` compares the proposed files with the base branch and produces a plan of added, updated, removed and unchanged files. Its `Change` can be passed to `forge.Open`. Repeating a write whose files are already on the base branch produces no changes, unless it explicitly replaces a secret file.
 
 A file at a secret path, by its name or a `.sops.yaml` `path_regex`, may hold only v1 Secrets; any other object there is refused with `ErrNotSecret`, since it would be encrypted and, left untouched afterwards, never updated again.
 
@@ -112,7 +112,7 @@ Removing the last object removes the writer's kustomization and its parent resou
 
 #### Workload clusters
 
-`NewClusterForTarget(owner, installation, organization, name)` creates a `Cluster` under `owner`, the target of the Organization object as `flux.Resolver.ForObject` resolves it, so the Organization counts only when its Kustomization lists it in its inventory. A target whose controller is not a Flux Kustomization is refused with `flux.ErrUnknownObject`. `BuildCluster` follows the gitops-template layout:
+`NewCluster(owner, installation, organization, name)` creates a `Cluster` under `owner`, the target of the Organization object as `flux.Resolver.ForObject` resolves it, so the Organization counts only when its Kustomization lists it in its inventory. A target whose controller is not a Flux Kustomization is refused with `flux.ErrUnknownObject`. `BuildCluster` follows the gitops-template layout:
 
 - Cluster objects and their `kustomization.yaml` go in `organizations/<org>/workload-clusters/<cluster>/`.
 - A sibling `<cluster>.yaml` defines the Flux Kustomization `<installation>-clusters-<cluster>`.
@@ -124,11 +124,11 @@ The cluster's Flux Kustomization inherits the Organization's source, service acc
 
 A writer adding objects later, such as node pools, uses its own `Directory` under the cluster directory.
 
-### `commit`: write and merge changes on the Git host
+### `forge`: write and merge changes on the Git host
 
 #### Connect to GitHub
 
-`commit` holds what every Git host shares: the `Remote` interface, `Open`, `Merge`, the pull request types and the errors. Each host's `Remote` lives in its own package. GitHub, in `commit/github`, is the only one: create it with `github.New` using the caller's token, or with `github.NewWithClient` using an HTTP client that already carries the intended identity, such as a GitHub App installation transport or a rotated token file. `github.WithBaseURL` points it at a GitHub Enterprise Server.
+`forge` holds what every Git host shares: the `Remote` interface, `Open`, `Merge`, the pull request types and the errors. Each host's `Remote` lives in its own package. GitHub, in `forge/github`, is the only one: create it with `github.New` using the caller's token, or with `github.NewWithClient` using an HTTP client that already carries the intended identity, such as a GitHub App installation transport or a rotated token file. `github.WithBaseURL` points it at a GitHub Enterprise Server.
 
 `ReadFile`, available through the `Reader` interface on the GitHub and test remotes, reads a file at a branch's head or at a commit. Callers use it to read files such as `kustomization.yaml` and `.sops.yaml`. A missing file returns `ErrFileNotFound`. `ListFiles`, available through the `Lister` interface, lists every file under a directory for operations such as removing a whole directory.
 
@@ -157,11 +157,11 @@ The `Remote` interface also supports the caller's pull request workflow:
 
 `FindPullRequestsByPrefix`, available through the `PrefixFinder` interface on the GitHub and test remotes, finds every open pull request whose head branch starts with a prefix, sorted by number. A caller uses it when each write gets its own branch, a stable prefix and a suffix of its own, and a second write must wait while a pull request of the same family is open. It finds only branches in the repository itself, never a fork's branch of that name, and on GitHub it reads every page of the open pull requests. An empty prefix returns `ErrInvalidRequest`. A prefix matches every branch that starts with it, so end it with a separator that the family name cannot contain: `org-a-` must not also find the branches of `org-a-prod-`. The result is not a snapshot: when there is more than one page of open pull requests, a pull request that closes during the read can hide another one.
 
-`committest.NewRemote()`, in `commit/committest`, is an in-process remote for this module's tests and its callers' tests. It implements every remote operation.
+`forgetest.NewRemote()`, in `forge/forgetest`, is an in-process remote for this module's tests and its callers' tests. It implements every remote operation.
 
-The released `commit.NewGitHub`, `NewGitHubWithClient`, options and fake types remain as deprecated wrappers and aliases. The implementation uses one internal set of types so old and new import paths interoperate without import cycles. `AuthError` reports an HTTP status without naming a specific host.
+`AuthError` reports an HTTP status without naming a specific host.
 
-`commit.OpenOne(ctx, remote, object, request, changes)` opens a pull request only when that object has none open in the repository. An existing pull request is returned with `ErrPullRequestOpen` before any write, even if it targets another base. Callers must wait for or explicitly resolve it; already-rendered files cannot safely be joined onto a different source revision. The object identifier is a stable branch-name prefix without underscores, and all changes must target one repository and base branch.
+`forge.OpenOne(ctx, remote, object, request, changes)` opens a pull request only when that object has none open in the repository. An existing pull request is returned with `ErrPullRequestOpen` before any write, even if it targets another base. Callers must wait for or explicitly resolve it; already-rendered files cannot safely be joined onto a different source revision. The object identifier is a stable branch-name prefix without underscores, and all changes must target one repository and base branch.
 
 Creation and lookup are not atomic. A second lookup detects competing creates and closes the newly created pull request when an older one exists. `PullRequestConflictError` carries both handles and any cleanup failure. A failed verification returns the created handle with an error so callers can recover without opening another pull request blindly. This is conflict detection, not a distributed lock or a strict uniqueness guarantee.
 

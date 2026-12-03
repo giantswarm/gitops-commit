@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
-	target "github.com/giantswarm/gitops-commit/internal/targetmodel"
+	"github.com/giantswarm/gitops-commit/target"
 )
 
 // The labels kustomize-controller sets on every object a Kustomization
@@ -203,8 +203,7 @@ func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (r
 		return resolved{}, err
 	}
 	targetNamespace, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
-	//nolint:staticcheck // Both controller views are populated for the compatibility API.
-	return resolved{Target: target.Target{Location: loc, Kustomization: k, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
+	return resolved{Target: target.Target{Location: loc, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
 }
 
 // rbacGroup is the API group of the kinds whose names Flux's inventory

@@ -1,4 +1,4 @@
-// Package remote holds what the commit.Remote implementations share: the
+// Package remote holds what the forge.Remote implementations share: the
 // names and messages of the branches, commits and pull requests they make.
 package remote
 
@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	commit "github.com/giantswarm/gitops-commit/internal/commitmodel"
+	"github.com/giantswarm/gitops-commit/forge"
 )
 
 // IsCommitSHA reports whether ref has the shape of a full commit SHA: 40
@@ -30,25 +30,25 @@ func UpdateMessage(branch, base string) string {
 	return fmt.Sprintf("Merge branch '%s' into %s", base, branch)
 }
 
-// StaleBranch is commit.ErrStaleBranch from op naming the branch and, when it has one, its
+// StaleBranch is forge.ErrStaleBranch from op naming the branch and, when it has one, its
 // open pull request (prURL empty otherwise).
-func StaleBranch(op string, repo commit.Repository, branch, base, prURL string) error {
+func StaleBranch(op string, repo forge.Repository, branch, base, prURL string) error {
 	if prURL == "" {
-		return fmt.Errorf("%s: %w: %s@%s behind %s, no open pull request", op, commit.ErrStaleBranch, repo, branch, base)
+		return fmt.Errorf("%s: %w: %s@%s behind %s, no open pull request", op, forge.ErrStaleBranch, repo, branch, base)
 	}
-	return fmt.Errorf("%s: %w: %s@%s behind %s, pull request %s", op, commit.ErrStaleBranch, repo, branch, base, prURL)
+	return fmt.Errorf("%s: %w: %s@%s behind %s, pull request %s", op, forge.ErrStaleBranch, repo, branch, base, prURL)
 }
 
 // RevertBranch, RevertTitle and RevertMessage name what Revert makes, the same
 // on every Remote. The "revert:" prefix keeps the title past a semantic pull
 // request check.
-func RevertBranch(pr commit.PullRequest) string {
+func RevertBranch(pr forge.PullRequest) string {
 	return fmt.Sprintf("revert-%d-%s", pr.Number, pr.Head)
 }
 func RevertTitle(title string) string { return fmt.Sprintf("revert: Revert %q", title) }
-func RevertMessage(pr commit.PullRequest, title, body string) string {
+func RevertMessage(pr forge.PullRequest, title, body string) string {
 	return fmt.Sprintf("Revert %q (#%d)\n\n%s", title, pr.Number, body)
 }
 
 // ErrRevertNotMerged is Revert's refusal of a pull request that is not merged.
-var ErrRevertNotMerged = fmt.Errorf("revert refused: %w", commit.ErrNotMerged)
+var ErrRevertNotMerged = fmt.Errorf("revert refused: %w", forge.ErrNotMerged)
