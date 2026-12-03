@@ -1,8 +1,11 @@
-// Package dryrun asks the cluster, as the person, whether it would accept a
-// GitOps change before the change goes to Git. Every object the GitOps
+// Package dryrun asks the cluster whether it would accept a GitOps change from
+// the caller, before the change goes to Git. Every object the GitOps
 // controller would apply is server-side applied, and every object it would
-// prune is deleted, both with DryRunAll and the person's client: RBAC and
-// admission decide exactly as for a real write, and nothing is persisted.
+// prune is deleted, both with DryRunAll and the client the caller passes:
+// RBAC and admission decide for the identity it authenticates as (a person,
+// an agent or another machine account) exactly as for a real write, and
+// nothing is persisted. That identity should be the one the change is
+// committed as, or the check proves nothing about the commit.
 //
 // The package reads no GitOps controller object, so it holds for Flux, Argo
 // CD or any other controller.
@@ -23,12 +26,13 @@ import (
 )
 
 // ErrRefused is the cluster refusing at least one object of a change for the
-// person: RBAC (Forbidden) or admission (Forbidden or Invalid). The error
+// caller's identity: RBAC (Forbidden) or admission (Forbidden or Invalid). The error
 // Check returns also wraps each refusal, so apierrors.IsForbidden and
 // apierrors.IsInvalid hold for the first one.
 var ErrRefused = errors.New("the cluster refuses the change")
 
-// Check dry-runs change with client, the person's client, mapping each
+// Check dry-runs change with client, as the identity it authenticates as,
+// mapping each
 // object's kind with mapper. fieldManager names the server-side apply.
 //
 // It returns nil when the cluster accepts every object, and an error wrapping
@@ -36,7 +40,7 @@ var ErrRefused = errors.New("the cluster refuses the change")
 // not exist yet passes, because it arrives with the same change, and so does
 // an object to prune that is already gone. A namespaced object without a
 // namespace, a kind the mapper does not know and a request that fails are
-// errors without ErrRefused: the cluster did not answer for the person.
+// errors without ErrRefused: the cluster did not answer for the identity.
 //
 // An applied object is sent without metadata.managedFields and
 // metadata.resourceVersion, as a file in Git carries neither: server-side
