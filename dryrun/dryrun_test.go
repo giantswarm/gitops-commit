@@ -161,14 +161,11 @@ func TestCheckNamesEveryRefusal(t *testing.T) {
 	}
 }
 
-func TestCheckPassesWhatArrivesOrIsGone(t *testing.T) {
-	missingNamespace := apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "new-team")
+func TestCheckPassesWhatIsGone(t *testing.T) {
 	client, _ := recorder(t, map[string]error{
-		"in-new-namespace": missingNamespace,
-		"gone":             apierrors.NewNotFound(configMaps.GroupResource(), "gone"),
+		"gone": apierrors.NewNotFound(configMaps.GroupResource(), "gone"),
 	})
 	change := manifest.Change{
-		Apply: []*unstructured.Unstructured{object("ConfigMap", "new-team", "in-new-namespace")},
 		Prune: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "gone")},
 	}
 	if err := Check(t.Context(), client, testMapper(), fieldManager, change); err != nil {
@@ -181,6 +178,10 @@ func TestCheckFailuresAreNotRefusals(t *testing.T) {
 		errs   map[string]error
 		change manifest.Change
 	}{
+		"missing namespace leaves admission unverified": {
+			errs:   map[string]error{existingConfigMap: apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "new-team")},
+			change: manifest.Change{Apply: []*unstructured.Unstructured{object("ConfigMap", "new-team", existingConfigMap)}},
+		},
 		"apply of an unserved resource": {
 			errs:   map[string]error{existingConfigMap: apierrors.NewNotFound(configMaps.GroupResource(), "")},
 			change: manifest.Change{Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}},
@@ -229,5 +230,23 @@ func TestCheckRequiresItsInputs(t *testing.T) {
 	}
 	if len(*calls) != 0 {
 		t.Errorf("got %d requests, want none", len(*calls))
+	}
+}
+
+func TestCheckKeepsRefusalsBesideFailures(t *testing.T) {
+	client, _ := recorder(t, map[string]error{
+		"unavailable": apierrors.NewInternalError(errors.New("unavailable")),
+		"denied":      apierrors.NewForbidden(configMaps.GroupResource(), "denied", errors.New("no binding")),
+	})
+	err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{
+		Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "unavailable"), object("ConfigMap", teamNamespace, "denied")},
+	})
+	if err == nil || errors.Is(err, ErrRefused) {
+		t.Fatalf("Check = %v, want an operational failure", err)
+	}
+	for _, name := range []string{"unavailable", "denied"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("Check = %v, missing %s", err, name)
+		}
 	}
 }

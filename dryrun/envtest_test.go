@@ -188,10 +188,11 @@ func TestEnvtestCheck(t *testing.T) {
 		t.Skip("envtest needs KUBEBUILDER_ASSETS and does not run with -short")
 	}
 	for _, test := range []struct {
-		name    string
-		person  string
-		change  manifest.Change
-		refused bool
+		name       string
+		person     string
+		change     manifest.Change
+		refused    bool
+		incomplete bool
 	}{
 		{name: "create granted", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", "allowed")}}},
 		{name: "update granted", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "allowed")}}},
@@ -200,7 +201,7 @@ func TestEnvtestCheck(t *testing.T) {
 		{name: "refused by RBAC", person: nobodyAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", "")}}, refused: true},
 		{name: "prune refused by RBAC", person: nobodyAccount, change: manifest.Change{Prune: []*unstructured.Unstructured{configMap(teamNamespace, existingConfigMap, "")}}, refused: true},
 		{name: "refused by admission", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(teamNamespace, "new", blockedKey)}}, refused: true},
-		{name: "namespace arriving, rights everywhere", person: adminAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(newNamespace, "new", "")}}},
+		{name: "missing namespace cannot validate admission", person: adminAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(newNamespace, "new", blockedKey)}}, incomplete: true},
 		{name: "namespace arriving, rights in another namespace", person: editorAccount, change: manifest.Change{Apply: []*unstructured.Unstructured{configMap(newNamespace, "new", "")}}, refused: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -210,9 +211,11 @@ func TestEnvtestCheck(t *testing.T) {
 			}
 			err = Check(t.Context(), client, mapper, fieldManager, test.change)
 			switch {
+			case test.incomplete && !apierrors.IsNotFound(err):
+				t.Fatalf("Check: %v, want missing namespace", err)
 			case test.refused && !errors.Is(err, ErrRefused):
 				t.Fatalf("Check: %v, want ErrRefused", err)
-			case !test.refused && err != nil:
+			case !test.refused && !test.incomplete && err != nil:
 				t.Fatalf("Check: %v, want nil", err)
 			}
 		})

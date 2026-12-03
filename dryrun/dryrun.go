@@ -1,11 +1,10 @@
 // Package dryrun asks the cluster whether it would accept a GitOps change from
 // the caller, before the change goes to Git. Every object the GitOps
 // controller would apply is server-side applied, and every object it would
-// prune is deleted, both with DryRunAll and the client the caller passes:
-// RBAC and admission decide for the identity it authenticates as (a person,
-// an agent or another machine account) exactly as for a real write, and
-// nothing is persisted. That identity should be the one the change is
-// committed as, or the check proves nothing about the commit.
+// prune is deleted, both with DryRunAll and the caller's client: RBAC and
+// admission decide for the caller's identity exactly as for a real write, and
+// nothing is persisted. The change must be committed with the same identity,
+// or the check proves nothing about the commit.
 //
 // The package reads no GitOps controller object, so it holds for Flux, Argo
 // CD or any other controller.
@@ -31,16 +30,15 @@ import (
 // apierrors.IsInvalid hold for the first one.
 var ErrRefused = errors.New("the cluster refuses the change")
 
-// Check dry-runs change with client, as the identity it authenticates as,
-// mapping each
+// Check dry-runs change with client, the caller's client, mapping each
 // object's kind with mapper. fieldManager names the server-side apply.
 //
 // It returns nil when the cluster accepts every object, and an error wrapping
 // ErrRefused that names each refused object otherwise. A namespace that does
-// not exist yet passes, because it arrives with the same change, and so does
-// an object to prune that is already gone. A namespaced object without a
+// not exist yet is an error: admission cannot validate its objects until the
+// namespace exists. An object to prune that is already gone passes. A namespaced object without a
 // namespace, a kind the mapper does not know and a request that fails are
-// errors without ErrRefused: the cluster did not answer for the identity.
+// errors without ErrRefused: the cluster did not answer for the caller.
 //
 // An applied object is sent without metadata.managedFields and
 // metadata.resourceVersion, as a file in Git carries neither: server-side
@@ -57,7 +55,7 @@ func Check(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper
 		collect(&refusals, &failures, prune(ctx, client, mapper, obj))
 	}
 	if len(failures) > 0 {
-		return errors.Join(failures...)
+		return errors.Join(append(failures, refusals...)...)
 	}
 	if len(refusals) > 0 {
 		return fmt.Errorf("%w: %w", ErrRefused, errors.Join(refusals...))
@@ -89,9 +87,6 @@ func apply(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper
 	unstructured.RemoveNestedField(desired.Object, "metadata", "managedFields")
 	unstructured.RemoveNestedField(desired.Object, "metadata", "resourceVersion")
 	_, err = resource.Apply(ctx, obj.GetName(), desired, metav1.ApplyOptions{FieldManager: fieldManager, Force: true, DryRun: []string{metav1.DryRunAll}})
-	if isNamespaceNotFound(err) {
-		return outcome{}
-	}
 	return answer("apply", obj, err)
 }
 
@@ -139,17 +134,6 @@ func resourceFor(client dynamic.Interface, mapper meta.RESTMapper, obj *unstruct
 		return nil, fmt.Errorf("dry run: %s has no namespace", describe(obj))
 	}
 	return client.Resource(mapping.Resource).Namespace(obj.GetNamespace()), nil
-}
-
-// isNamespaceNotFound reports a write refused because its namespace does not
-// exist, as opposed to a resource the server does not serve.
-func isNamespaceNotFound(err error) bool {
-	var status apierrors.APIStatus
-	if !apierrors.IsNotFound(err) || !errors.As(err, &status) {
-		return false
-	}
-	details := status.Status().Details
-	return details != nil && details.Kind == "namespaces"
 }
 
 func describe(obj *unstructured.Unstructured) string {
