@@ -740,3 +740,13 @@ func (f *Remote) CanReadRepository(_ context.Context, repo forge.Repository) (bo
 	}
 	return !slices.Contains(f.UnreadableRepositories, repo), nil
 }
+
+// CommitURL implements forge.Linker on the host the pull request URLs name.
+func (f *Remote) CommitURL(repo forge.Repository, sha string) string {
+	return fmt.Sprintf("https://github.example/%s/commit/%s", repo, sha)
+}
+
+// FileURL implements forge.Linker on the host the pull request URLs name.
+func (f *Remote) FileURL(repo forge.Repository, ref, path string) string {
+	return fmt.Sprintf("https://github.example/%s/blob/%s/%s", repo, ref, path)
+}

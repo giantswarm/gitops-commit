@@ -187,6 +187,17 @@ type HeadReader interface {
 	Head(ctx context.Context, repo Repository, branch string) (string, error)
 }
 
+// Linker links to a repository's commits and files on the Git host's web
+// interface: what a caller shows next to a revision a GitOps controller
+// applied. github.Remote and forgetest.Remote implement it.
+type Linker interface {
+	// CommitURL is the web page of the commit sha.
+	CommitURL(repo Repository, sha string) string
+	// FileURL is the web page of the file at path, at ref: a commit SHA for
+	// a link that never changes.
+	FileURL(repo Repository, ref, path string) string
+}
+
 // ChangeKind is what a merged pull request did to one file.
 type ChangeKind string
 

@@ -163,6 +163,8 @@ The `Remote` interface also supports the caller's pull request workflow:
 
 `AuthError` reports an HTTP status without naming a specific host.
 
+`Linker`, implemented by the GitHub and test remotes, links to the host's web interface: `CommitURL(repo, sha)` and `FileURL(repo, ref, path)`, with a commit SHA as `ref` for a link that never changes. A caller shows them next to the revision a GitOps controller applied. On GitHub the web root follows the API root: github.com for api.github.com, the host without `/api/v3/` for a GitHub Enterprise Server, the host without `api.` for GitHub Enterprise Cloud with data residency.
+
 `forge.OpenOne(ctx, remote, object, request, changes)` opens a pull request only when that object has none open in the repository. An existing pull request is returned with `ErrPullRequestOpen` before any write, even if it targets another base. Callers must wait for or explicitly resolve it; already-rendered files cannot safely be joined onto a different source revision. The object identifier is a stable branch-name prefix without underscores, and all changes must target one repository and base branch.
 
 Creation and lookup are not atomic. A second lookup detects competing creates and closes the newly created pull request when an older one exists. `PullRequestConflictError` carries both handles and any cleanup failure. A failed verification returns the created handle with an error so callers can recover without opening another pull request blindly. This is conflict detection, not a distributed lock or a strict uniqueness guarantee.

@@ -804,6 +804,40 @@ func (g *Remote) Approve(ctx context.Context, pr forge.PullRequest, body string)
 	return nil
 }
 
+// CommitURL implements forge.Linker.
+func (g *Remote) CommitURL(repo forge.Repository, sha string) string {
+	return g.webURL(repo.Owner, repo.Name, "commit", sha)
+}
+
+// FileURL implements forge.Linker.
+func (g *Remote) FileURL(repo forge.Repository, ref, path string) string {
+	return g.webURL(append([]string{repo.Owner, repo.Name, "blob", ref}, strings.Split(path, "/")...)...)
+}
+
+// webURL is the web page at the escaped segments: github.com for
+// api.github.com, the host without /api/v3/ for a GitHub Enterprise Server,
+// and the host without its api. label for GitHub Enterprise Cloud with data
+// residency.
+func (g *Remote) webURL(segments ...string) string {
+	web, err := url.Parse(g.gh.BaseURL())
+	if err != nil {
+		return ""
+	}
+	switch {
+	case web.Host == "api.github.com":
+		web.Host = "github.com"
+	case strings.HasSuffix(web.Path, "/api/v3/"):
+		web.Path = strings.TrimSuffix(web.Path, "api/v3/")
+	case strings.HasPrefix(web.Host, "api."):
+		web.Host = strings.TrimPrefix(web.Host, "api.")
+	}
+	escaped := make([]string, len(segments))
+	for i, s := range segments {
+		escaped[i] = url.PathEscape(s)
+	}
+	return strings.TrimSuffix(web.String(), "/") + "/" + strings.Join(escaped, "/")
+}
+
 // CanReadRepository implements forge.RepositoryAccess with GET /repos/{owner}/{repo}: 404 is
 // false, a refused token an AuthError.
 func (g *Remote) CanReadRepository(ctx context.Context, repo forge.Repository) (bool, error) {
