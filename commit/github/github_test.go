@@ -415,11 +415,11 @@ func TestGitHubRevertOntoAnExistingRevertBranch(t *testing.T) {
 		}
 		writeJSON(t, w, map[string]any{shaKey: treeSHA})
 	})
-	var commit struct {
+	var createdCommit struct {
 		Parents []string `json:"parents"`
 	}
 	mux.HandleFunc("POST "+repoPath+"/git/commits", func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&commit); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&createdCommit); err != nil {
 			t.Error(err)
 		}
 		writeJSON(t, w, map[string]any{shaKey: revertCommit})
@@ -451,8 +451,8 @@ func TestGitHubRevertOntoAnExistingRevertBranch(t *testing.T) {
 	if merge[baseKey] != branch || merge[headKey] != mainBranch {
 		t.Errorf("merge request: %v, want %s merged into %s", merge, mainBranch, branch)
 	}
-	if tree.BaseTree != headTree || len(commit.Parents) != 1 || commit.Parents[0] != updatedHead || update[shaKey] != revertCommit || update["force"] == true {
-		t.Errorf("want the revert committed on the branch head updated1 and fast-forwarded: tree %+v, commit %+v, ref update %v", tree, commit, update)
+	if tree.BaseTree != headTree || len(createdCommit.Parents) != 1 || createdCommit.Parents[0] != updatedHead || update[shaKey] != revertCommit || update["force"] == true {
+		t.Errorf("want the revert committed on the branch head updated1 and fast-forwarded: tree %+v, commit %+v, ref update %v", tree, createdCommit, update)
 	}
 	if revert.Number != 2 || revert.Head != branch || revert.HeadSHA != revertCommit {
 		t.Errorf("revert pull request: %+v", revert)
