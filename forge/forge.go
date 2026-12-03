@@ -1,12 +1,13 @@
-// Package forge lands rendered files on the Git host as the person: a
-// branch, one commit per repository, the pull request carrying the caller's
-// text, and the merge once the caller says approved and the checks are green.
+// Package forge lands rendered files on the Git host with the caller's
+// identity: a branch, one commit per repository, the pull request carrying
+// the caller's text, and the merge once the caller says approved and the
+// checks are green.
 // It holds what every host shares; each host's Remote lives in its own
 // package (forge/github), and forge/forgetest is the in-process Remote for
 // tests.
 //
 // The module holds no token. A Remote is built from the token the caller
-// supplies (for the managers: the person's user token of the manager's App),
+// supplies (for the managers: the caller's user token of the manager's App),
 // and a token the host refuses surfaces as ErrAuth carrying the HTTP status;
 // the callers turn it into their sign-in answer. Nothing is retried with another
 // token, nothing is logged, and no error carries file content.
@@ -114,11 +115,11 @@ type Remote interface {
 	OpenPullRequest(ctx context.Context, repo Repository, head, base, title, body string) (PullRequest, error)
 	// Status reads the pull request's head, merged flag, review and check state.
 	Status(ctx context.Context, pr PullRequest) (Status, error)
-	// Approve submits an approving review on the pull request as the person —
+	// Approve submits an approving review on the pull request with the caller's identity —
 	// the identity the remote was built with. GitHub refuses a review by the
 	// pull request's own author; callers check the author before the call.
 	Approve(ctx context.Context, pr PullRequest, body string) error
-	// Merge merges the pull request as the person, refusing when the head is not pr.HeadSHA.
+	// Merge merges the pull request with the caller's identity, refusing when the head is not pr.HeadSHA.
 	Merge(ctx context.Context, pr PullRequest) error
 	// FindPullRequest returns the open pull request whose head is head, and whether there is one.
 	FindPullRequest(ctx context.Context, repo Repository, head string) (PullRequest, bool, error)
@@ -336,7 +337,7 @@ func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]
 	return prs, nil
 }
 
-// Merge merges the pull request as the person. It is refused before the caller
+// Merge merges the pull request with the caller's identity. It is refused before the caller
 // says approved (ErrNotApproved, no remote call), before every check on the
 // head is green (ErrChecksPending, ErrChecksFailed; a head without checks has
 // nothing to wait for) and when the head is not the commit the caller saw

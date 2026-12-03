@@ -48,7 +48,7 @@ func WithHTTPClient(c *http.Client) Option {
 }
 
 // New builds the Remote from the caller's token. The token is the
-// person's; the module keeps none of its own.
+// caller's; the module keeps none of its own.
 func New(token string, opts ...Option) (*Remote, error) {
 	if token == "" {
 		return nil, &forge.AuthError{Op: "new client", Status: http.StatusUnauthorized}
@@ -104,7 +104,7 @@ func (g *Remote) createBranch(ctx context.Context, op string, repo forge.Reposit
 }
 
 // updateBranch merges base into the existing branch through GitHub's branch
-// merge, as the person and never a force push: 201 is the merge commit, 204
+// merge, with the caller's identity and never a force push: 201 is the merge commit, 204
 // a branch that contains base already, 409 a merge that conflicts, which is
 // ErrStaleBranch naming the branch and its open pull request.
 func (g *Remote) updateBranch(ctx context.Context, op string, repo forge.Repository, branch, base string) error {
@@ -790,7 +790,7 @@ func hasStatus(err error, code int) bool {
 	return errors.As(err, &ghErr) && ghErr.Response != nil && ghErr.Response.StatusCode == code
 }
 
-// Approve submits an approving review on the pull request as the person,
+// Approve submits an approving review on the pull request with the caller's identity,
 // pinned to pr.HeadSHA when the caller names it. GitHub applies its own
 // rules to the call: the author of a pull request cannot approve it.
 func (g *Remote) Approve(ctx context.Context, pr forge.PullRequest, body string) error {
