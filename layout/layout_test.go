@@ -24,6 +24,7 @@ const acme = "acme"
 var repo = provenance.Repository{Owner: acme, Name: fleetName}
 
 const (
+	mainBranch          = "main"
 	parentKustomization = "# the org's clusters\napiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - cluster.yaml # the cluster\n"
 	plainFile           = "clusters/org-acme/model-manager/qwen.yaml"
 	encFile             = "clusters/org-acme/model-manager/qwen-secret.enc.yaml"
@@ -32,7 +33,7 @@ const (
 )
 
 func dir() Directory {
-	return Directory{Location: provenance.Location{Repository: repo, Branch: "main", Directory: "clusters/org-acme"}, Name: "model-manager"}
+	return Directory{Location: provenance.Location{Repository: repo, Branch: mainBranch, Directory: "clusters/org-acme"}, Name: "model-manager"}
 }
 
 // sopsYAML encrypts every secret file under clusters/ for a fresh age key;
@@ -99,7 +100,7 @@ func decrypt(t *testing.T, ciphertext []byte, identity *age.X25519Identity) []by
 func seed(t *testing.T, files map[string][]byte) *committest.Remote {
 	t.Helper()
 	f := committest.NewRemote()
-	f.AddBranch(repo, "main", files)
+	f.AddBranch(repo, mainBranch, files)
 	return f
 }
 
@@ -225,8 +226,8 @@ func TestBuildSecretByDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := plan.Change().Files[p]; bytes.Contains(c, []byte("t0p")) {
-		t.Errorf("a file .sops.yaml makes secret by its path is written in plaintext:\n%s", c)
+	if _, err := sopsenc.InspectSecret(plan.Change().Files[p]); err != nil {
+		t.Fatalf("secret selected by its directory is not fully encrypted: %v", err)
 	}
 }
 

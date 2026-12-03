@@ -1,4 +1,4 @@
-package target
+package flux
 
 import (
 	"context"
@@ -12,42 +12,42 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
-	"github.com/giantswarm/gitops-commit/provenance"
+	target "github.com/giantswarm/gitops-commit/internal/targetmodel"
 )
 
 // The labels kustomize-controller sets on every object a Kustomization
 // applies.
 const (
-	LabelKustomizeName      = "kustomize.toolkit.fluxcd.io/name"
-	LabelKustomizeNamespace = "kustomize.toolkit.fluxcd.io/namespace"
+	LabelName      = "kustomize.toolkit.fluxcd.io/name"
+	LabelNamespace = "kustomize.toolkit.fluxcd.io/namespace"
 )
 
-// The Flux and core resources the Flux resolver reads.
+// The Flux and core resources the resolver reads.
 var (
 	KustomizationGVR = schema.GroupVersionResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Resource: "kustomizations"}
 	GitRepositoryGVR = schema.GroupVersionResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "gitrepositories"}
 	namespaceGVR     = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
 )
 
-// Flux is the Resolver for objects a Flux Kustomization applies from a
-// GitRepository.
+// Resolver is the target.Resolver for objects a Flux Kustomization applies
+// from a GitRepository.
 //
 // Labels can be set by whoever may write an object, so they alone are no
 // proof. An object counts as applied, and its labels as its target, only when
 // the Kustomization the labels name lists the object in its inventory
-// (status.inventory): forged labels yield ErrNotApplied, never another
+// (status.inventory): forged labels yield target.ErrNotApplied, never another
 // target. A Kustomization that is gone or has recorded no inventory yet
-// cannot confirm the labels: ErrUnconfirmed, which is an ErrNotApplied. An
+// cannot confirm the labels: target.ErrUnconfirmed, which is an target.ErrNotApplied. An
 // object a HelmRelease renders has no file of its own and is not applied from
 // a file either.
 //
 // An inventory names no cluster, so the Kustomization must also apply to the
-// cluster the object lives on, whatever its inventory lists. For NewFlux that
+// cluster the object lives on, whatever its inventory lists. For NewResolver that
 // is the cluster Flux runs on: a Kustomization that applies to another
-// cluster (spec.kubeConfig) does not apply the object. For NewFluxRemote it
+// cluster (spec.kubeConfig) does not apply the object. For NewRemoteResolver it
 // is the cluster that the caller's kubeconfig Secret names: only a
 // Kustomization that applies through that Secret does.
-type Flux struct {
+type Resolver struct {
 	// kustomizations reads the Kustomizations and their GitRepositories, on
 	// the cluster Flux runs on.
 	kustomizations dynamic.Interface
@@ -59,52 +59,52 @@ type Flux struct {
 	kubeConfig *types.NamespacedName
 }
 
-// NewFlux returns the Flux resolver that reads the Namespace, the
-// Kustomization and its GitRepository with client: the caller's own, on the
+// NewResolver returns the resolver that reads the Namespace, the
+// Kustomization and its GitRepository with client: the manager's ServiceAccount, on the
 // cluster Flux runs on.
-func NewFlux(client dynamic.Interface) *Flux {
-	return &Flux{kustomizations: client, objects: client}
+func NewResolver(client dynamic.Interface) *Resolver {
+	return &Resolver{kustomizations: client, objects: client}
 }
 
-// NewFluxRemote returns the Flux resolver for objects on another cluster,
+// NewRemoteResolver returns the resolver for objects on another cluster,
 // which Flux applies to through a Kustomization's spec.kubeConfig. It reads
 // the Kustomization and its GitRepository with kustomizations, on the cluster
 // Flux runs on, and the Namespace of ForNamespace with objects, on the
-// objects' cluster; both are the caller's own clients.
+// objects' cluster; both normally use the manager's ServiceAccount.
 //
 // kubeConfig names the objects' cluster as the Kustomizations name it: the
 // kubeconfig Secret, by namespace and name. A Kustomization counts only when
 // it lives in that namespace and its spec.kubeConfig.secretRef names that
 // Secret. One without spec.kubeConfig, or one that names another Secret or a
 // ConfigMap (spec.kubeConfig.configMapRef), does not apply the object:
-// ErrNotApplied. The key in the Secret (secretRef.key) is not compared: a
+// target.ErrNotApplied. The key in the Secret (secretRef.key) is not compared: a
 // Secret that holds the kubeconfigs of two clusters names both.
-func NewFluxRemote(kustomizations, objects dynamic.Interface, kubeConfig types.NamespacedName) *Flux {
-	return &Flux{kustomizations: kustomizations, objects: objects, kubeConfig: &kubeConfig}
+func NewRemoteResolver(kustomizations, objects dynamic.Interface, kubeConfig types.NamespacedName) *Resolver {
+	return &Resolver{kustomizations: kustomizations, objects: objects, kubeConfig: &kubeConfig}
 }
 
-var _ Resolver = (*Flux)(nil)
+var _ target.Resolver = (*Resolver)(nil)
 
-// ForObject implements Resolver.
-func (f *Flux) ForObject(ctx context.Context, obj *unstructured.Unstructured) (Target, error) {
+// ForObject implements target.Resolver.
+func (f *Resolver) ForObject(ctx context.Context, obj *unstructured.Unstructured) (target.Target, error) {
 	r, err := f.resolve(ctx, obj)
 	return r.Target, err
 }
 
 // resolve is ForObject with the Kustomization's spec.targetNamespace.
-func (f *Flux) resolve(ctx context.Context, obj *unstructured.Unstructured) (resolved, error) {
+func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) (resolved, error) {
 	what := describe(obj)
 	labels := obj.GetLabels()
-	name, namespace := labels[LabelKustomizeName], labels[LabelKustomizeNamespace]
+	name, namespace := labels[LabelName], labels[LabelNamespace]
 	if name == "" || namespace == "" {
-		return resolved{}, fmt.Errorf("%w: %s carries no %s and %s labels", ErrNotApplied, what, LabelKustomizeName, LabelKustomizeNamespace)
+		return resolved{}, fmt.Errorf("%w: %s carries no %s and %s labels", target.ErrNotApplied, what, LabelName, LabelNamespace)
 	}
 	if f.kubeConfig != nil && namespace != f.kubeConfig.Namespace {
-		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which cannot apply through Secret %s: a Kustomization's spec.kubeConfig names a Secret in its own namespace", ErrNotApplied, what, namespace, name, f.kubeConfig)
+		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which cannot apply through Secret %s: a Kustomization's spec.kubeConfig names a Secret in its own namespace", target.ErrNotApplied, what, namespace, name, f.kubeConfig)
 	}
 	ks, err := f.kustomizations.Resource(KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", ErrUnconfirmed, what, namespace, name)
+		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", target.ErrUnconfirmed, what, namespace, name)
 	}
 	if err != nil {
 		return resolved{}, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
@@ -114,75 +114,75 @@ func (f *Flux) resolve(ctx context.Context, obj *unstructured.Unstructured) (res
 	}
 	entries, recorded, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	if !recorded {
-		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, has recorded no inventory", ErrUnconfirmed, namespace, name, what)
+		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, has recorded no inventory", target.ErrUnconfirmed, namespace, name, what)
 	}
 	if ambiguous(obj) {
-		return resolved{}, fmt.Errorf("%w: the name of %s contains %q, which Flux's inventory also uses for a colon in an RBAC name", ErrUnconfirmed, what, colonTranscoded)
+		return resolved{}, fmt.Errorf("%w: the name of %s contains %q, which Flux's inventory also uses for a colon in an RBAC name", target.ErrUnconfirmed, what, colonTranscoded)
 	}
 	if !lists(entries, obj) {
-		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", ErrNotApplied, namespace, name, what)
+		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", target.ErrNotApplied, namespace, name, what)
 	}
 	return f.target(ctx, ks)
 }
 
 // ForNamespace implements Resolver: the target of the Namespace object
 // itself, refused when its Kustomization moves objects to another namespace.
-func (f *Flux) ForNamespace(ctx context.Context, namespace string) (Target, error) {
+func (f *Resolver) ForNamespace(ctx context.Context, namespace string) (target.Target, error) {
 	ns, err := f.objects.Resource(namespaceGVR).Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil {
-		return Target{}, fmt.Errorf("get namespace %s: %w", namespace, err)
+		return target.Target{}, fmt.Errorf("get namespace %s: %w", namespace, err)
 	}
 	t, err := f.resolve(ctx, ns)
 	if err != nil {
-		return Target{}, err
+		return target.Target{}, err
 	}
 	if t.targetNamespace != "" && t.targetNamespace != namespace {
-		return Target{}, fmt.Errorf("%w: Kustomization %s/%s applies namespace %s but sets spec.targetNamespace %s", ErrTargetNamespace, t.Kustomization.Namespace, t.Kustomization.Name, namespace, t.targetNamespace)
+		return target.Target{}, fmt.Errorf("%w: Kustomization %s/%s applies namespace %s but sets spec.targetNamespace %s", target.ErrTargetNamespace, t.Controller.Object.GetNamespace(), t.Controller.Object.GetName(), namespace, t.targetNamespace)
 	}
 	return t.Target, nil
 }
 
-// appliesHere returns ErrNotApplied, with the reason, when the Kustomization
+// appliesHere returns target.ErrNotApplied, with the reason, when the Kustomization
 // ks applies to another cluster than the one the objects live on: for
-// NewFlux, any spec.kubeConfig; for NewFluxRemote, anything but a secretRef
+// NewResolver, any spec.kubeConfig; for NewRemoteResolver, anything but a secretRef
 // that names f.kubeConfig. what names the object in the message.
-func (f *Flux) appliesHere(ks *unstructured.Unstructured, what string) error {
+func (f *Resolver) appliesHere(ks *unstructured.Unstructured, what string) error {
 	kubeConfig, _, _ := unstructured.NestedMap(ks.Object, "spec", "kubeConfig")
 	secret, _, _ := unstructured.NestedString(kubeConfig, "secretRef", "name")
 	configMap, _, _ := unstructured.NestedString(kubeConfig, "configMapRef", "name")
 	named := fmt.Sprintf("Kustomization %s/%s, named by the labels of %s,", ks.GetNamespace(), ks.GetName(), what)
 	if f.kubeConfig == nil {
 		if len(kubeConfig) > 0 {
-			return fmt.Errorf("%w: %s applies to another cluster (spec.kubeConfig)", ErrNotApplied, named)
+			return fmt.Errorf("%w: %s applies to another cluster (spec.kubeConfig)", target.ErrNotApplied, named)
 		}
 		return nil
 	}
 	switch {
 	case len(kubeConfig) == 0:
-		return fmt.Errorf("%w: %s applies to its own cluster (no spec.kubeConfig), not through Secret %s", ErrNotApplied, named, f.kubeConfig)
+		return fmt.Errorf("%w: %s applies to its own cluster (no spec.kubeConfig), not through Secret %s", target.ErrNotApplied, named, f.kubeConfig)
 	case configMap != "":
-		return fmt.Errorf("%w: %s applies through ConfigMap %s/%s (spec.kubeConfig.configMapRef), not through Secret %s", ErrNotApplied, named, ks.GetNamespace(), configMap, f.kubeConfig)
+		return fmt.Errorf("%w: %s applies through ConfigMap %s/%s (spec.kubeConfig.configMapRef), not through Secret %s", target.ErrNotApplied, named, ks.GetNamespace(), configMap, f.kubeConfig)
 	case secret == "" || secret != f.kubeConfig.Name:
-		return fmt.Errorf("%w: %s applies through Secret %s/%s, not through Secret %s", ErrNotApplied, named, ks.GetNamespace(), secret, f.kubeConfig)
+		return fmt.Errorf("%w: %s applies through Secret %s/%s, not through Secret %s", target.ErrNotApplied, named, ks.GetNamespace(), secret, f.kubeConfig)
 	}
 	return nil
 }
 
-// resolved is a Target with the Kustomization's spec.targetNamespace.
+// resolved is a target.Target with the Kustomization's spec.targetNamespace.
 type resolved struct {
-	Target
+	target.Target
 	targetNamespace string
 }
 
 // target follows the Kustomization ks to its GitRepository and resolves the
-// location with provenance.
-func (f *Flux) target(ctx context.Context, ks *unstructured.Unstructured) (resolved, error) {
-	var flux provenance.Flux
+// location.
+func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (resolved, error) {
+	var flux Objects
 	if err := flux.Add(ks.Object); err != nil {
 		return resolved{}, err
 	}
 	k := flux.Kustomizations[0]
-	if k.SourceRef.Kind == provenance.KindGitRepository {
+	if k.SourceRef.Kind == KindGitRepository {
 		srcNamespace := k.SourceRef.Namespace
 		if srcNamespace == "" {
 			srcNamespace = k.Namespace
@@ -196,14 +196,15 @@ func (f *Flux) target(ctx context.Context, ks *unstructured.Unstructured) (resol
 		case !apierrors.IsNotFound(err):
 			return resolved{}, fmt.Errorf("get GitRepository %s/%s: %w", srcNamespace, k.SourceRef.Name, err)
 		}
-		// A missing GitRepository is provenance.ErrNotFound from Resolve.
+		// A missing GitRepository is ErrNotFound from Resolve.
 	}
 	loc, err := flux.Resolve(k.Namespace, k.Name)
 	if err != nil {
 		return resolved{}, err
 	}
 	targetNamespace, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
-	return resolved{Target: Target{Location: loc, Kustomization: k}, targetNamespace: targetNamespace}, nil
+	//nolint:staticcheck // Both controller views are populated for the compatibility API.
+	return resolved{Target: target.Target{Location: loc, Kustomization: k, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
 }
 
 // rbacGroup is the API group of the kinds whose names Flux's inventory
