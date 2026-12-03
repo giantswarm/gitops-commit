@@ -1,43 +1,69 @@
-// Package target resolves where GitOps file changes belong.
+// Package target answers where a commit about a live object goes: the
+// repository, branch and directory its file lives in (an edit), or where a new
+// object in a namespace goes. A Resolver reads the GitOps objects on the
+// cluster with the clients the caller passes in; it holds no credentials of
+// its own, and the caller cannot name a repository.
+//
+// The package holds what every GitOps tool shares: Target, Controller and the
+// Resolver interface. Each tool's resolver lives in its own package, Flux's
+// in target/flux, so another tool is another Resolver without a change in
+// the callers.
 package target
 
 import (
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/dynamic"
+	"context"
+	"errors"
+	"fmt"
 
-	"github.com/giantswarm/gitops-commit/internal/targetmodel"
-	"github.com/giantswarm/gitops-commit/target/flux"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/giantswarm/gitops-commit/provenance"
 )
 
-type Target = targetmodel.Target
-type Controller = targetmodel.Controller
-type Resolver = targetmodel.Resolver
+// ErrNotApplied is returned for an object, or a namespace, that no GitOps
+// tool applies from a file: it has no target. The message says why.
+var ErrNotApplied = errors.New("not GitOps-applied")
 
-var (
-	ErrNotApplied      = targetmodel.ErrNotApplied
-	ErrUnconfirmed     = targetmodel.ErrUnconfirmed
-	ErrTargetNamespace = targetmodel.ErrTargetNamespace
-)
+// ErrUnconfirmed is returned when an object's labels name a GitOps object
+// that cannot confirm them: it is gone, it has recorded no inventory yet, or
+// the object's inventory id is ambiguous. It is an ErrNotApplied: there is no
+// target. A caller that refuses a live write on an object GitOps may still
+// apply can tell it apart with errors.Is.
+var ErrUnconfirmed = fmt.Errorf("%w: labels unconfirmed", ErrNotApplied)
 
-// Deprecated: use flux.Resolver.
-type Flux = flux.Resolver
+// ErrTargetNamespace is returned for a namespace whose applying Kustomization
+// sets spec.targetNamespace to another namespace: a new object in its
+// directory would land in that other namespace.
+var ErrTargetNamespace = errors.New("kustomization moves objects to another namespace")
 
-// Deprecated: use flux.NewResolver.
-func NewFlux(client dynamic.Interface) *Flux { return flux.NewResolver(client) }
-
-// Deprecated: use flux.NewRemoteResolver.
-func NewFluxRemote(kustomizations, objects dynamic.Interface, kubeConfig types.NamespacedName) *Flux {
-	return flux.NewRemoteResolver(kustomizations, objects, kubeConfig)
+// Target is where a commit goes and what lands it after the merge.
+type Target struct {
+	// Location is the repository, branch and directory the files live in.
+	provenance.Location
+	// Controller is the GitOps object that applies the location.
+	Controller Controller
 }
 
-// Deprecated: use flux.LabelName.
-const LabelName = flux.LabelName
+// Controller is the GitOps object that applies a location once a change is
+// merged: a Flux Kustomization, or another tool's equivalent.
+type Controller struct {
+	// Object is the controller object as the resolver read it from the
+	// cluster.
+	Object *unstructured.Unstructured
+	// Prunes reports whether the controller deletes the objects whose files
+	// leave the location. A change prunes nothing through a controller that
+	// does not.
+	Prunes bool
+}
 
-// Deprecated: use flux.LabelNamespace.
-const LabelNamespace = flux.LabelNamespace
-
-// Deprecated: use flux.KustomizationGVR.
-var KustomizationGVR = flux.KustomizationGVR
-
-// Deprecated: use flux.GitRepositoryGVR.
-var GitRepositoryGVR = flux.GitRepositoryGVR
+// Resolver returns the commit target of a live object or of a new object.
+type Resolver interface {
+	// ForObject returns the target of obj, an object read from the cluster
+	// the resolver reads objects on: where its file lives. ErrNotApplied
+	// when no GitOps tool applies obj from a file.
+	ForObject(ctx context.Context, obj *unstructured.Unstructured) (Target, error)
+	// ForNamespace returns the target of a new object in namespace: the
+	// directory that applies the namespace. ErrNotApplied when no GitOps
+	// tool applies the namespace from a file.
+	ForNamespace(ctx context.Context, namespace string) (Target, error)
+}

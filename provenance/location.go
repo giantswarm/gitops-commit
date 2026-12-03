@@ -1,9 +1,9 @@
-// Package location holds where GitOps files live: the Repository and the
+// Package provenance holds where GitOps files live: the Repository and the
 // Location (repository, branch and directory), parsed from a repository URL
 // or named by the caller. Each GitOps tool's resolver builds a Location from
 // that tool's objects (target/flux for Flux). The package talks to no
 // cluster.
-package location
+package provenance
 
 import (
 	"errors"

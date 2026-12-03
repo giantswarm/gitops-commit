@@ -1,4 +1,4 @@
-package commit
+package forge
 
 import (
 	"cmp"

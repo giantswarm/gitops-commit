@@ -11,8 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
-	target "github.com/giantswarm/gitops-commit/internal/targetmodel"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target"
 	"github.com/giantswarm/gitops-commit/target/flux"
 )
 
