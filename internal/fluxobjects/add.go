@@ -1,4 +1,4 @@
-package flux
+package fluxobjects
 
 import (
 	"errors"

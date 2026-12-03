@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
-	"github.com/giantswarm/gitops-commit/target"
+	target "github.com/giantswarm/gitops-commit/internal/targetmodel"
 )
 
 // The labels kustomize-controller sets on every object a Kustomization
@@ -42,9 +42,9 @@ var (
 // a file either.
 //
 // An inventory names no cluster, so the Kustomization must also apply to the
-// cluster the object lives on, whatever its inventory lists. For NewFlux that
+// cluster the object lives on, whatever its inventory lists. For NewResolver that
 // is the cluster Flux runs on: a Kustomization that applies to another
-// cluster (spec.kubeConfig) does not apply the object. For NewFluxRemote it
+// cluster (spec.kubeConfig) does not apply the object. For NewRemoteResolver it
 // is the cluster that the caller's kubeconfig Secret names: only a
 // Kustomization that applies through that Secret does.
 type Resolver struct {
@@ -60,7 +60,7 @@ type Resolver struct {
 }
 
 // NewResolver returns the resolver that reads the Namespace, the
-// Kustomization and its GitRepository with client: the caller's own, on the
+// Kustomization and its GitRepository with client: the manager's ServiceAccount, on the
 // cluster Flux runs on.
 func NewResolver(client dynamic.Interface) *Resolver {
 	return &Resolver{kustomizations: client, objects: client}
@@ -70,7 +70,7 @@ func NewResolver(client dynamic.Interface) *Resolver {
 // which Flux applies to through a Kustomization's spec.kubeConfig. It reads
 // the Kustomization and its GitRepository with kustomizations, on the cluster
 // Flux runs on, and the Namespace of ForNamespace with objects, on the
-// objects' cluster; both are the caller's own clients.
+// objects' cluster; both normally use the manager's ServiceAccount.
 //
 // kubeConfig names the objects' cluster as the Kustomizations name it: the
 // kubeconfig Secret, by namespace and name. A Kustomization counts only when
@@ -144,7 +144,7 @@ func (f *Resolver) ForNamespace(ctx context.Context, namespace string) (target.T
 
 // appliesHere returns target.ErrNotApplied, with the reason, when the Kustomization
 // ks applies to another cluster than the one the objects live on: for
-// NewFlux, any spec.kubeConfig; for NewFluxRemote, anything but a secretRef
+// NewResolver, any spec.kubeConfig; for NewRemoteResolver, anything but a secretRef
 // that names f.kubeConfig. what names the object in the message.
 func (f *Resolver) appliesHere(ks *unstructured.Unstructured, what string) error {
 	kubeConfig, _, _ := unstructured.NestedMap(ks.Object, "spec", "kubeConfig")
@@ -203,7 +203,7 @@ func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (r
 		return resolved{}, err
 	}
 	targetNamespace, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
-	return resolved{Target: target.Target{Location: loc, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
+	return resolved{Target: target.Target{Location: loc, Kustomization: k, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
 }
 
 // rbacGroup is the API group of the kinds whose names Flux's inventory

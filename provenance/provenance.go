@@ -1,146 +1,48 @@
-// Package provenance holds where GitOps files live: the Repository and the
-// Location (repository, branch and directory), parsed from a repository URL
-// or named by the caller. Each GitOps tool's resolver builds a Location from
-// that tool's objects (target/flux for Flux). The package talks to no
-// cluster.
+// Package provenance describes repository locations for GitOps files.
 package provenance
 
 import (
-	"errors"
-	"fmt"
-	"net/url"
-	"path"
-	"strings"
+	"github.com/giantswarm/gitops-commit/internal/fluxobjects"
+	"github.com/giantswarm/gitops-commit/internal/location"
 )
 
-const (
-	gitHubHost = "github.com"
-	// gitHubSSHOver443Host is GitHub's SSH endpoint on port 443, for networks
-	// that block port 22 (ssh://git@ssh.github.com:443/owner/name.git).
-	gitHubSSHOver443Host = "ssh.github.com"
-)
+type Repository = location.Repository
+type Location = location.Location
 
 var (
-	// ErrNoBranch is returned for a location without a branch: a GitOps
-	// source that follows a tag, semver range or commit cannot receive a
-	// commit.
-	ErrNoBranch = errors.New("git repository follows no branch")
-	// ErrNotGitHub is returned for a repository URL that is not a GitHub
-	// owner/name repository.
-	ErrNotGitHub = errors.New("not a GitHub repository URL")
-	// ErrInvalidPath is returned for a directory or file name that is absolute
-	// or leaves the location's directory.
-	ErrInvalidPath = errors.New("path leaves the repository directory")
+	ErrNoBranch    = location.ErrNoBranch
+	ErrNotGitHub   = location.ErrNotGitHub
+	ErrInvalidPath = location.ErrInvalidPath
 )
 
-// Repository is a GitHub repository.
-type Repository struct {
-	Owner string
-	Name  string
-}
-
-// String returns owner/name.
-func (r Repository) String() string { return r.Owner + "/" + r.Name }
-
-// Location is where a target's files live: a directory on a branch of a
-// repository.
-type Location struct {
-	Repository Repository
-	Branch     string
-	// Directory is repository-relative without a leading "./" or trailing "/";
-	// the empty string is the repository root.
-	Directory string
-}
-
-// Path returns the repository-relative path of a file in the location. A name
-// that is absolute or climbs out of the directory is refused.
-func (l Location) Path(name string) (string, error) {
-	if name == "" || strings.HasPrefix(name, "/") {
-		return "", fmt.Errorf("%w: %q", ErrInvalidPath, name)
-	}
-	joined := path.Join(l.Directory, name)
-	if l.Directory == "" {
-		if joined == "." || joined == ".." || strings.HasPrefix(joined, "../") {
-			return "", fmt.Errorf("%w: %q", ErrInvalidPath, name)
-		}
-		return joined, nil
-	}
-	if !strings.HasPrefix(joined, l.Directory+"/") {
-		return "", fmt.Errorf("%w: %q", ErrInvalidPath, name)
-	}
-	return joined, nil
-}
-
-// Explicit returns the location the caller names: repository as owner/name,
-// the branch, and a repository-relative directory ("" or "." for the root).
 func Explicit(repository, branch, directory string) (Location, error) {
-	owner, name, ok := strings.Cut(repository, "/")
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return Location{}, fmt.Errorf("%w: repository %q is not owner/name", ErrNotGitHub, repository)
-	}
-	if branch == "" {
-		return Location{}, fmt.Errorf("%w: %s", ErrNoBranch, repository)
-	}
-	dir, err := normalizeDirectory(directory)
-	if err != nil {
-		return Location{}, err
-	}
-	return Location{Repository: Repository{Owner: owner, Name: name}, Branch: branch, Directory: dir}, nil
+	return location.Explicit(repository, branch, directory)
 }
+func ParseRepositoryURL(raw string) (Repository, error) { return location.ParseRepositoryURL(raw) }
 
-// ParseRepositoryURL returns the GitHub repository a Flux GitRepository URL
-// names, in its https, ssh:// or scp-like git@ form, with or without ".git",
-// on github.com or on GitHub's SSH endpoint on port 443, ssh.github.com.
-func ParseRepositoryURL(raw string) (Repository, error) {
-	host, repoPath, err := splitURL(raw)
-	if err != nil {
-		return Repository{}, err
-	}
-	if !strings.EqualFold(host, gitHubHost) && !strings.EqualFold(host, gitHubSSHOver443Host) {
-		return Repository{}, fmt.Errorf("%w: host %q in %q", ErrNotGitHub, host, raw)
-	}
-	repoPath = strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
-	owner, name, ok := strings.Cut(repoPath, "/")
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return Repository{}, fmt.Errorf("%w: %q", ErrNotGitHub, raw)
-	}
-	return Repository{Owner: owner, Name: name}, nil
-}
+// Deprecated: use flux.Objects.
+type Flux = fluxobjects.Objects
 
-func splitURL(raw string) (host, repoPath string, err error) {
-	if !strings.Contains(raw, "://") {
-		// scp-like: git@github.com:owner/name.git
-		hostPart, pathPart, ok := strings.Cut(raw, ":")
-		if !ok {
-			return "", "", fmt.Errorf("%w: %q", ErrNotGitHub, raw)
-		}
-		if _, h, hasUser := strings.Cut(hostPart, "@"); hasUser {
-			hostPart = h
-		}
-		return hostPart, pathPart, nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", "", fmt.Errorf("%w: %q: %w", ErrNotGitHub, raw, err)
-	}
-	return u.Hostname(), u.Path, nil
-}
+// Deprecated: use flux.Kustomization.
+type Kustomization = fluxobjects.Kustomization
 
-// normalizeDirectory turns a Flux spec.path into a repository-relative
-// directory: "./x/" and "x" become "x"; "", "." and "./" become "".
-func normalizeDirectory(p string) (string, error) {
-	if p == "" {
-		return "", nil
-	}
-	if strings.HasPrefix(p, "/") {
-		return "", fmt.Errorf("%w: %q", ErrInvalidPath, p)
-	}
-	cleaned := path.Clean(p)
-	if cleaned == "." {
-		return "", nil
-	}
-	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("%w: %q", ErrInvalidPath, p)
-	}
-	return cleaned, nil
-}
+// Deprecated: use flux.GitRepository.
+type GitRepository = fluxobjects.GitRepository
+
+// Deprecated: use flux.SourceRef.
+type SourceRef = fluxobjects.SourceRef
+
+// Deprecated: use flux.Keys.
+type Keys = fluxobjects.Keys
+
+// Deprecated: use flux.KindGitRepository.
+const KindGitRepository = fluxobjects.KindGitRepository
+
+// Deprecated: use flux.ErrNotFound.
+var ErrNotFound = fluxobjects.ErrNotFound
+
+// Deprecated: use flux.ErrNotGit.
+var ErrNotGit = fluxobjects.ErrNotGit
+
+// Deprecated: use flux.ErrUnknownObject.
+var ErrUnknownObject = fluxobjects.ErrUnknownObject

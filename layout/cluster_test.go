@@ -61,7 +61,7 @@ func controllerObject(apiVersion, kind string) *unstructured.Unstructured {
 
 func cluster(t *testing.T, prune bool) Cluster {
 	t.Helper()
-	c, err := NewCluster(owner(prune), mc1, acme, wc1)
+	c, err := NewClusterForTarget(owner(prune), mc1, acme, wc1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +72,20 @@ func clusterWrite() map[string][]byte {
 	return map[string][]byte{
 		clusterObj:    []byte("kind: HelmRelease\nmetadata:\n  name: wc1\n"),
 		clusterSecret: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: wc1\nstringData:\n  values: placeholder\n"),
+	}
+}
+
+func TestReleasedNewClusterSignature(t *testing.T) {
+	objects := provenance.Flux{
+		Kustomizations:  []provenance.Kustomization{{Name: ownerName, Namespace: fluxNamespace, SourceRef: provenance.SourceRef{Kind: provenance.KindGitRepository, Name: fleetName}, Path: "./management-clusters/mc1"}},
+		GitRepositories: []provenance.GitRepository{{Name: fleetName, Namespace: fluxNamespace, URL: "https://github.com/acme/fleet", Branch: "main"}},
+	}
+	created, err := NewCluster(objects, fluxNamespace, ownerName, mc1, acme, wc1)
+	if err != nil || created.Owner.Name != ownerName || created.Name != wc1 {
+		t.Fatalf("NewCluster = %+v, %v", created, err)
+	}
+	if _, err := NewCluster(objects, fluxNamespace, "", mc1, acme, wc1); !errors.Is(err, ErrNotReconciled) {
+		t.Fatalf("NewCluster without owner = %v", err)
 	}
 }
 
@@ -213,7 +227,7 @@ func TestClusterRefusals(t *testing.T) {
 		{"installation ..", owner(true), "..", acme, wc1, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewCluster(tc.owner, tc.inst, tc.org, tc.clusterID)
+			_, err := NewClusterForTarget(tc.owner, tc.inst, tc.org, tc.clusterID)
 			if err == nil || tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("NewCluster error = %v, want %v", err, tc.want)
 			}

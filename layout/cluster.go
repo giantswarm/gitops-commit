@@ -64,11 +64,11 @@ type Cluster struct {
 	Name         string
 }
 
-// NewCluster places the cluster name of organization on installation, under
+// NewClusterForTarget places the cluster name of organization on installation, under
 // owner: the target of the Organization object, as a flux.Resolver resolves
 // it. A target whose controller is not a Flux Kustomization is refused with
 // flux.ErrUnknownObject.
-func NewCluster(owner target.Target, installation, organization, name string) (Cluster, error) {
+func NewClusterForTarget(owner target.Target, installation, organization, name string) (Cluster, error) {
 	for _, s := range []struct{ what, value string }{{"installation", installation}, {"organization", organization}, {"cluster", name}} {
 		if !segment(s.value) {
 			return Cluster{}, fmt.Errorf("layout: %s name %q is not one path segment", s.what, s.value)
@@ -284,4 +284,25 @@ func (c Cluster) fluxKustomization() ([]byte, error) {
 // segment reports whether s is one path segment.
 func segment(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.Contains(s, "/")
+}
+
+// ErrNotReconciled indicates that an Organization has no owning Kustomization.
+var ErrNotReconciled = errors.New("not reconciled by a Flux Kustomization")
+
+// Deprecated: resolve the Organization with flux.Resolver and use NewClusterForTarget.
+func NewCluster(objects provenance.Flux, ownerNamespace, ownerName, installation, organization, name string) (Cluster, error) {
+	if ownerName == "" {
+		return Cluster{}, fmt.Errorf("organization %s: %w", organization, ErrNotReconciled)
+	}
+	location, err := objects.Resolve(ownerNamespace, ownerName)
+	if err != nil {
+		return Cluster{}, err
+	}
+	owner, _ := objects.FindKustomization(ownerNamespace, ownerName)
+	for _, value := range []string{installation, organization, name} {
+		if !segment(value) {
+			return Cluster{}, fmt.Errorf("layout: name %q is not one path segment", value)
+		}
+	}
+	return Cluster{Location: location, Owner: owner, Installation: installation, Organization: organization, Name: name}, nil
 }

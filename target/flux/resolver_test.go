@@ -11,8 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	target "github.com/giantswarm/gitops-commit/internal/targetmodel"
 	"github.com/giantswarm/gitops-commit/provenance"
-	"github.com/giantswarm/gitops-commit/target"
 	"github.com/giantswarm/gitops-commit/target/flux"
 )
 
@@ -134,7 +134,7 @@ func workload() *dynamicfake.FakeDynamicClient {
 	return client(object("v1", "Namespace", "", teamA, fluxLabels(fluxNS, remoteName)))
 }
 
-// resolver is NewFlux on c, or NewFluxRemote on c and the workload cluster
+// resolver is NewResolver on c, or NewRemoteResolver on c and the workload cluster
 // through kubeConfig when it is set.
 func resolver(c *dynamicfake.FakeDynamicClient, kubeConfig *types.NamespacedName) *flux.Resolver {
 	if kubeConfig == nil {
@@ -161,7 +161,7 @@ func TestFluxForObject(t *testing.T) {
 	workloadSecret := &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig}
 	for _, tc := range []struct {
 		name string
-		// kubeConfig, when set, makes the resolver NewFluxRemote for the
+		// kubeConfig, when set, makes the resolver NewRemoteResolver for the
 		// cluster that Secret names.
 		kubeConfig *types.NamespacedName
 		obj        *unstructured.Unstructured
@@ -335,7 +335,7 @@ func TestFluxForNamespace(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name string
-		// kubeConfig, when set, makes the resolver NewFluxRemote for the
+		// kubeConfig, when set, makes the resolver NewRemoteResolver for the
 		// cluster that Secret names.
 		kubeConfig *types.NamespacedName
 		namespace  string
