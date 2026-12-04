@@ -66,6 +66,24 @@ func TestBuildParentListsTheDirectoryAsKustomizeBuildsIt(t *testing.T) {
 			wantParent: resourcesApps + basesEmpty,
 			wantBuilt:  []string{appsObject},
 		},
+		"bases alone lists it, the last file goes": {
+			parent:     basesAgent,
+			agent:      true,
+			remove:     []string{plainFile},
+			wantParent: basesEmpty + "resources: []\n",
+		},
+		"an alias in bases lists it, a write keeps a file": {
+			parent:    "metadata:\n  name: &writer model-manager\n" + resourcesApps + "bases:\n  - *writer\n",
+			agent:     true,
+			write:     map[string][]byte{ownFile: configMap(llamaObject)},
+			wantBuilt: []string{appsObject, llamaObject, qwenObject},
+		},
+		"an alias is the last resources key, a write keeps a file": {
+			parent:    "resources: &listed\n  - apps.yaml\n  - model-manager\nresources: *listed\n",
+			agent:     true,
+			write:     map[string][]byte{ownFile: configMap(llamaObject)},
+			wantBuilt: []string{appsObject, llamaObject, qwenObject},
+		},
 		"resources and bases list it, the last file goes": {
 			parent:     resourcesAppsAgent + basesAgent,
 			agent:      true,

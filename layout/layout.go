@@ -567,10 +567,10 @@ func (b *builder) parent(emptied bool) error {
 	case !emptied && !inResources && !inBases:
 		updated, err = WithResources(parent, append(resources, b.dir.Name))
 	case emptied && (inResources || inBases):
-		updated = parent
-		if inResources {
-			updated, err = WithResources(updated, slices.DeleteFunc(resources, isDir))
-		}
+		// The resources key is written also where only bases listed the
+		// directory: Kustomize refuses a file whose only list is an empty
+		// bases, and builds one with an empty resources list.
+		updated, err = WithResources(parent, slices.DeleteFunc(resources, isDir))
 		if err == nil && inBases {
 			updated, err = withList(updated, basesKey, slices.DeleteFunc(bases, isDir))
 		}

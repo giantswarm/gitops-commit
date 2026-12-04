@@ -32,14 +32,14 @@ func Resources(raw []byte) ([]string, error) {
 }
 
 // listOf is the list under key of a kustomization.yaml, the last key where the
-// file repeats it; nil content, an empty file and a file without the key
-// have none.
+// file repeats it, with YAML aliases resolved as Kustomize resolves them;
+// nil content, an empty file and a file without the key have none.
 func listOf(raw []byte, key string) ([]string, error) {
 	_, m, err := mapping(raw)
 	if err != nil {
 		return nil, err
 	}
-	seq := valueOf(m, key)
+	seq := resolved(valueOf(m, key))
 	if seq == nil || seq.Tag == "!!null" {
 		return nil, nil
 	}
@@ -48,6 +48,7 @@ func listOf(raw []byte, key string) ([]string, error) {
 	}
 	var out []string
 	for _, n := range seq.Content {
+		n = resolved(n)
 		if n.Kind != yaml.ScalarNode {
 			return nil, fmt.Errorf("%s holds an entry that is not a string", key)
 		}
@@ -75,11 +76,13 @@ func withList(raw []byte, key string, entries []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An alias as the value is replaced, not the list it names: that list
+	// may be another key's.
 	old := valueOf(m, key)
 	kept := map[string]*yaml.Node{}
 	if old != nil && old.Kind == yaml.SequenceNode {
 		for _, n := range old.Content {
-			kept[n.Value] = n
+			kept[resolved(n).Value] = n
 		}
 	}
 	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
@@ -140,6 +143,14 @@ func valueOf(m *yaml.Node, key string) *yaml.Node {
 		}
 	}
 	return value
+}
+
+// resolved is the node a YAML alias names, the node itself otherwise.
+func resolved(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+	return n
 }
 
 // comments is the text of raw when it holds comments and blank lines only,
