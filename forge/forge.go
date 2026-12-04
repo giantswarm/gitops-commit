@@ -46,8 +46,8 @@ import (
 type Repository = provenance.Repository
 
 // Change is the set of files for one location: the repository, the base
-// branch and the repository-relative paths the files land at (the keys of
-// what sopsenc.Encrypt returns). Changes for one repository become one commit.
+// branch and the repository-relative paths the files land at.
+// Changes for one repository become one commit.
 // A path whose content is nil is removed from the repository.
 type Change struct {
 	Location provenance.Location
@@ -289,13 +289,14 @@ const (
 var (
 	// ErrAuth: the remote refused authentication or permission (401 or 403).
 	// The module neither retries nor substitutes an identity.
-	ErrAuth = errors.New("token refused")
-	// ErrInvalidRequest: the request lacks a branch or a title.
-	ErrInvalidRequest = errors.New("request needs a branch and a title")
+	ErrAuth = errors.New("authentication or permission refused by Git host")
+	// ErrInvalidRequest: a request parameter or change is invalid.
+	ErrInvalidRequest = errors.New("invalid forge request")
 	// ErrNoFiles: a change carries no files.
 	ErrNoFiles = errors.New("no files to commit")
-	// ErrConflictingBase: two changes for one repository name different branches.
-	ErrConflictingBase = errors.New("one repository, two base branches")
+	// ErrConflictingBase: changes for one repository disagree on the base
+	// branch or pinned commit.
+	ErrConflictingBase = errors.New("one repository, conflicting base branches or commits")
 	// ErrDuplicatePath: two changes for one repository write the same path.
 	ErrDuplicatePath = errors.New("one path in two changes")
 	// ErrStaleBranch: the existing branch is behind its base and base does not
@@ -347,8 +348,8 @@ func (e *AuthError) Unwrap() error { return ErrAuth }
 // anything is written to it. Repositories are
 // handled in name order; on an error the pull requests opened so far are
 // returned with it.
-func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]PullRequest, error) {
-	if req.Branch == "" || req.Title == "" {
+func Open(ctx context.Context, remote Remote, request Request, changes []Change) ([]PullRequest, error) {
+	if request.Branch == "" || request.Title == "" {
 		return nil, ErrInvalidRequest
 	}
 	groups, err := groupByRepository(changes)
@@ -361,13 +362,13 @@ func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]
 		if err != nil {
 			return prs, err
 		}
-		if err := remote.CreateBranch(ctx, g.repo, req.Branch, from); err != nil {
+		if err := remote.CreateBranch(ctx, g.repo, request.Branch, from); err != nil {
 			return prs, err
 		}
-		if err := remote.Commit(ctx, g.repo, req.Branch, req.Title, g.files); err != nil {
+		if err := remote.Commit(ctx, g.repo, request.Branch, request.Title, g.files); err != nil {
 			return prs, err
 		}
-		pr, err := remote.OpenPullRequest(ctx, g.repo, req.Branch, g.base, req.Title, req.Body)
+		pr, err := remote.OpenPullRequest(ctx, g.repo, request.Branch, g.base, request.Title, request.Body)
 		if err != nil {
 			return prs, err
 		}

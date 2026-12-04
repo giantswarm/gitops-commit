@@ -9,7 +9,7 @@ type Change struct {
 	Apply []*unstructured.Unstructured
 	// Remove identifies the objects whose manifests are removed from Git.
 	Remove []*unstructured.Unstructured
-	// Prune reports whether the controller deletes the removed objects.
-	// It must match the resolved controller's policy.
+	// Prune enables dry-run deletion checks for Remove. It must match the
+	// resolved controller's pruning policy.
 	Prune bool
 }

@@ -10,7 +10,7 @@ import (
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
 )
 
-const objectKey = "models/team-model"
+const branchPrefix = "models/team-model"
 
 func objectChange(t *testing.T, branch, name, resources string) []forge.Change {
 	t.Helper()
@@ -24,11 +24,11 @@ func TestOpenOneRefusesPendingChangesBeforeWriting(t *testing.T) {
 		t.Run(base, func(t *testing.T) {
 			remote, request, _ := fixture(t)
 			remote.AddBranch(repoA, "release", nil)
-			first, err := forge.OpenOne(t.Context(), remote, objectKey, request, objectChange(t, mainBranch, "a.yaml", "resources: [a.yaml]"))
+			first, err := forge.OpenOne(t.Context(), remote, branchPrefix, request, objectChange(t, mainBranch, "a.yaml", "resources: [a.yaml]"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			second, err := forge.OpenOne(t.Context(), remote, objectKey, request, objectChange(t, base, "b.yaml", "resources: [b.yaml]"))
+			second, err := forge.OpenOne(t.Context(), remote, branchPrefix, request, objectChange(t, base, "b.yaml", "resources: [b.yaml]"))
 			if !errors.Is(err, forge.ErrPullRequestOpen) || second.Number != first.Number {
 				t.Fatalf("OpenOne = %+v, %v", second, err)
 			}
@@ -67,7 +67,7 @@ func TestOpenOneReportsCompetingCreatesAndLookupFailure(t *testing.T) {
 	for _, failVerification := range []bool{false, true} {
 		remote, request, _ := fixture(t)
 		competing := &competingRemote{Remote: remote, testing: t, request: request, failVerification: failVerification}
-		created, err := forge.OpenOne(t.Context(), competing, objectKey, request, objectChange(t, mainBranch, "ours.yaml", "resources: [ours.yaml]"))
+		created, err := forge.OpenOne(t.Context(), competing, branchPrefix, request, objectChange(t, mainBranch, "ours.yaml", "resources: [ours.yaml]"))
 		if err == nil || created.Number == 0 {
 			t.Fatalf("OpenOne = %+v, %v; want a recoverable handle and error", created, err)
 		}

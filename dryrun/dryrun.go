@@ -1,7 +1,7 @@
 // Package dryrun asks the cluster whether it would accept a GitOps change from
-// the caller, before the change goes to Git. Every object the GitOps
-// controller would apply is server-side applied, and every object it would
-// prune is deleted, both with DryRunAll and the caller's client: RBAC and
+// the caller, before the change goes to Git. Every object in Apply is server-side
+// applied, and when Prune is true every object in Remove is deleted, both
+// with DryRunAll and the caller's client: RBAC and
 // admission decide for the caller's identity exactly as for a real write, and
 // nothing is persisted. The change must be committed with the same identity,
 // or the check proves nothing about the commit.
