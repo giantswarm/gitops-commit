@@ -31,15 +31,18 @@ func Resources(raw []byte) ([]string, error) {
 	return listOf(raw, resourcesKey)
 }
 
-// listOf is the list under key of a kustomization.yaml, the last key where the
-// file repeats it, with YAML aliases resolved as Kustomize resolves them;
-// nil content, an empty file and a file without the key have none.
+// listOf reads the last explicit key or its inherited merge value, with
+// YAML aliases resolved; nil content or an absent key has no entries.
 func listOf(raw []byte, key string) ([]string, error) {
 	_, m, err := mapping(raw)
 	if err != nil {
 		return nil, err
 	}
-	seq := resolved(valueOf(m, key))
+	value, err := effectiveValue(m, key)
+	if err != nil {
+		return nil, err
+	}
+	seq := resolved(value)
 	if seq == nil || seq.Tag == "!!null" {
 		return nil, nil
 	}
@@ -58,7 +61,7 @@ func listOf(raw []byte, key string) ([]string, error) {
 }
 
 // WithResources is the kustomization.yaml with its resources list replaced
-// by resources, every other key and comment kept — an entry that stays keeps
+// by resources, every other key and comment kept; an entry that stays keeps
 // its node and so its comments; a new file for nil content. Where the file
 // repeats the resources key, the last one, which Kustomize reads, is
 // replaced and the others stay as they are.
@@ -86,12 +89,25 @@ func withList(raw []byte, key string, entries []string) ([]byte, error) {
 		}
 	}
 	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	retained := map[*yaml.Node]bool{}
 	for _, r := range entries {
 		n, ok := kept[r]
 		if !ok {
 			n = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: r}
 		}
 		list.Content = append(list.Content, n)
+		retained[n] = true
+	}
+	removed := map[*yaml.Node]bool{old: true}
+	if old != nil && old.Kind == yaml.SequenceNode {
+		for _, entry := range old.Content {
+			if !retained[entry] {
+				removed[entry] = true
+			}
+		}
+	}
+	if err := snapshotAliases(doc, removed); err != nil {
+		return nil, err
 	}
 	if old == nil {
 		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, list)
@@ -143,6 +159,60 @@ func valueOf(m *yaml.Node, key string) *yaml.Node {
 		}
 	}
 	return value
+}
+
+// effectiveValue reads explicit keys before merged keys. yaml.v3 resolves
+// nested merges, aliases and the first-wins precedence of merge sequences.
+func effectiveValue(mapping *yaml.Node, key string) (*yaml.Node, error) {
+	if value := valueOf(mapping, key); value != nil {
+		return value, nil
+	}
+	var merge *yaml.Node
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		if mapping.Content[index].Tag == "!!merge" {
+			merge = mapping.Content[index+1]
+		}
+	}
+	if merge == nil {
+		return nil, nil
+	}
+	merged := yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, merge,
+	}}
+	var values map[string]yaml.Node
+	if err := merged.Decode(&values); err != nil {
+		return nil, err
+	}
+	value, exists := values[key]
+	if !exists {
+		return nil, nil
+	}
+	return &value, nil
+}
+
+// snapshotAliases preserves the values of aliases whose anchors an edit
+// replaces or removes. Decoding also bounds alias expansion and rejects cycles.
+func snapshotAliases(node *yaml.Node, removed map[*yaml.Node]bool) error {
+	if node.Kind == yaml.AliasNode && removed[node.Alias] {
+		var value any
+		if err := node.Decode(&value); err != nil {
+			return err
+		}
+		var snapshot yaml.Node
+		if err := snapshot.Encode(value); err != nil {
+			return err
+		}
+		snapshot.Style = node.Alias.Style
+		snapshot.HeadComment, snapshot.LineComment, snapshot.FootComment = node.HeadComment, node.LineComment, node.FootComment
+		*node = snapshot
+		return nil
+	}
+	for _, child := range node.Content {
+		if err := snapshotAliases(child, removed); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // resolved is the node a YAML alias names, the node itself otherwise.
