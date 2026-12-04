@@ -25,17 +25,18 @@ import (
 var ErrNotApplied = errors.New("not GitOps-applied")
 
 // ErrUnconfirmed is returned when an object's labels name a GitOps object
-// that cannot confirm them: it is gone, it has recorded no inventory yet, or
+// that cannot confirm them: it is not found, it has recorded no inventory yet, or
 // the object's inventory id is ambiguous. It is an ErrNotApplied: there is no
 // target. A caller that refuses a live write on an object GitOps may still
 // apply can tell it apart with errors.Is.
 var ErrUnconfirmed = fmt.Errorf("%w: labels unconfirmed", ErrNotApplied)
 
-// ErrControllerGone is returned when an object's labels name a GitOps object
-// that does not exist. It is an ErrUnconfirmed: whatever applied the object is
-// gone, so nothing applies it from a file any more, which a caller that
-// refuses only what GitOps may still apply tells apart with errors.Is.
-var ErrControllerGone = fmt.Errorf("%w: the GitOps object is gone", ErrUnconfirmed)
+// ErrControllerNotFound is returned when an object's labels name a GitOps
+// object that does not exist. It is an ErrUnconfirmed: whatever applied the
+// object was deleted, so nothing applies it from a file any more, which a
+// caller that refuses only what GitOps may still apply tells apart with
+// errors.Is.
+var ErrControllerNotFound = fmt.Errorf("%w: the GitOps object is not found", ErrUnconfirmed)
 
 // ErrNotPruned is returned when an object's labels name a GitOps object that
 // no longer applies it and does not prune it: its file left Git, and the

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/giantswarm/gitops-commit/internal/describe"
 	"github.com/giantswarm/gitops-commit/target"
 )
 
@@ -49,7 +50,7 @@ var (
 // proof. An object counts as applied, and its labels as its target, only when
 // the Kustomization the labels name lists the object in its inventory
 // (status.inventory): forged labels yield target.ErrNotApplied, never another
-// target. A Kustomization that is gone (target.ErrControllerGone) or has
+// target. A Kustomization that is gone (target.ErrControllerNotFound) or has
 // recorded no inventory yet cannot confirm the labels: target.ErrUnconfirmed,
 // which is a target.ErrNotApplied. A Kustomization that does not list the
 // object and does not prune it, by spec.prune or the object's
@@ -109,7 +110,7 @@ func (f *Resolver) ForObject(ctx context.Context, obj *unstructured.Unstructured
 
 // resolve is ForObject with the Kustomization's spec.targetNamespace.
 func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) (resolved, error) {
-	what := describe(obj)
+	what := describe.Object(obj)
 	labels := obj.GetLabels()
 	name, namespace := labels[LabelName], labels[LabelNamespace]
 	if name == "" || namespace == "" {
@@ -123,7 +124,7 @@ func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) 
 	}
 	ks, err := f.kustomizations.Resource(KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", target.ErrControllerGone, what, namespace, name)
+		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", target.ErrControllerNotFound, what, namespace, name)
 	}
 	if err != nil {
 		return resolved{}, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
@@ -277,12 +278,4 @@ func lists(entries []any, obj *unstructured.Unstructured) bool {
 		}
 	}
 	return false
-}
-
-// describe names obj in a message.
-func describe(obj *unstructured.Unstructured) string {
-	if obj.GetNamespace() == "" {
-		return fmt.Sprintf("%s %s", obj.GetKind(), obj.GetName())
-	}
-	return fmt.Sprintf("%s %s/%s", obj.GetKind(), obj.GetNamespace(), obj.GetName())
 }

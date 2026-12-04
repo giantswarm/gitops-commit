@@ -162,8 +162,8 @@ func checkErr(t *testing.T, err, want error) {
 	if want == target.ErrNotApplied && (errors.Is(err, target.ErrUnconfirmed) || errors.Is(err, target.ErrNotPruned) || errors.Is(err, target.ErrRendered)) {
 		t.Fatalf("err = %v, want an ErrNotApplied that is no ErrUnconfirmed, ErrNotPruned or ErrRendered", err)
 	}
-	if want == target.ErrUnconfirmed && errors.Is(err, target.ErrControllerGone) {
-		t.Fatalf("err = %v, want an ErrUnconfirmed that is no ErrControllerGone", err)
+	if want == target.ErrUnconfirmed && errors.Is(err, target.ErrControllerNotFound) {
+		t.Fatalf("err = %v, want an ErrUnconfirmed that is no ErrControllerNotFound", err)
 	}
 }
 
@@ -211,7 +211,7 @@ func TestFluxForObject(t *testing.T) {
 		{
 			name:    "labels naming a Kustomization that does not exist name a controller that is gone",
 			obj:     object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")),
-			wantErr: target.ErrControllerGone,
+			wantErr: target.ErrControllerNotFound,
 		},
 		{
 			name:    "an object a Kustomization that does not prune no longer lists is kept",
@@ -315,7 +315,7 @@ func TestFluxForObject(t *testing.T) {
 			name:       "on another cluster, labels naming a Kustomization that does not exist name a controller that is gone",
 			kubeConfig: workloadSecret,
 			obj:        object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")),
-			wantErr:    target.ErrControllerGone,
+			wantErr:    target.ErrControllerNotFound,
 		},
 		{
 			name:       "on another cluster, a Kustomization that builds from a source other than git gives no target",

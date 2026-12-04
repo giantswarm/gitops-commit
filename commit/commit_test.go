@@ -234,7 +234,7 @@ func TestCommitUsesTheNamedLocationOnlyWhenNothingIsFound(t *testing.T) {
 		{name: "the found location when the same is named", resolved: applied(), named: apps, want: apps},
 		{name: "another named location than the found one conflicts", resolved: applied(), named: other, reason: commit.ReasonLocationConflict},
 		{name: "the named location for an object nothing applies", resolved: notApplied, named: other, want: other},
-		{name: "the named location for an object whose controller is gone", resolved: outcome{err: target.ErrControllerGone}, named: other, want: other},
+		{name: "the named location for an object whose controller is gone", resolved: outcome{err: target.ErrControllerNotFound}, named: other, want: other},
 		{name: "the named location for a namespace a Kustomization moves", resolved: outcome{err: target.ErrTargetNamespace}, named: other, want: other},
 		{name: "no named location for an object nothing applies", resolved: notApplied, reason: commit.ReasonNotGitOpsApplied},
 		{name: "an unconfirmed object is refused even with a named location", resolved: outcome{err: target.ErrUnconfirmed}, named: other, reason: commit.ReasonNotGitOpsApplied},

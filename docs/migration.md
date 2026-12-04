@@ -32,7 +32,7 @@ The `forge`, `target`, and `provenance` names describe this library's GitOps mod
 ### New in v0.14
 
 - `commit.Committer` (`commit.New`, `Commit`) replaces each manager's own locate, dry-run, plan and open sequence; see the [development guide](development.md#commit-commit-a-change-to-live-objects).
-- `target.ErrControllerGone` (an `ErrUnconfirmed`), `target.ErrNotPruned` and `target.ErrRendered` (each an `ErrNotApplied`): labels naming a Kustomization that does not exist were `ErrUnconfirmed` and still match it.
+- `target.ErrControllerNotFound` (an `ErrUnconfirmed`), `target.ErrNotPruned` and `target.ErrRendered` (each an `ErrNotApplied`): labels naming a Kustomization that does not exist were `ErrUnconfirmed` and still match it.
 - `layout.Build` reports a removal of a file the base does not carry as `layout.Missing` in `Plan.Files`; code that reads every file as a change skips it.
 - `forge.Change.Added`, filled by `layout.Plan.Change`: `forge.Open` refuses an added file the cut branch carries with `forge.ErrFileExists`, and then needs a remote that implements `forge.Reader` and `forge.HeadReader`.
 - `forge.Linker`, `layout.DefiningFiles`, `layout.Directory.FileOf`, `layout.OwnFile`, `flux.LabelHelmReleaseName` and `LabelHelmReleaseNamespace`.

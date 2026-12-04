@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 
@@ -23,6 +22,7 @@ import (
 
 	"github.com/giantswarm/gitops-commit/dryrun"
 	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/internal/describe"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/manifest"
 	"github.com/giantswarm/gitops-commit/provenance"
@@ -136,7 +136,7 @@ type PartResult struct {
 //
 // A part's location is the one the resolver finds; the named Location only
 // when nothing applies the object (target.ErrNotApplied, a controller that
-// is gone, or a namespace moved by spec.targetNamespace). An object the
+// is not found, or a namespace moved by spec.targetNamespace). An object the
 // resolver cannot confirm, or one a release renders, is refused even with a
 // named location.
 //
@@ -218,7 +218,7 @@ func (c *Committer) locate(ctx context.Context, p Part) (target.Target, error) {
 	var found target.Target
 	var err error
 	if p.Object != nil {
-		what = describe(p.Object)
+		what = describe.Object(p.Object)
 		found, err = c.cfg.Resolver.ForObject(ctx, p.Object)
 	} else {
 		found, err = c.cfg.Resolver.ForNamespace(ctx, p.Namespace)
@@ -226,10 +226,10 @@ func (c *Committer) locate(ctx context.Context, p Part) (target.Target, error) {
 	named := p.Location != (provenance.Location{})
 	switch {
 	case err == nil && named && !sameLocation(found.Location, p.Location):
-		return target.Target{}, refuse(ReasonLocationConflict, http.StatusConflict, nil, "%s is applied from %s by %s, not from the named %s: name that location or none", what, where(found.Location), describe(found.Controller.Object), where(p.Location))
+		return target.Target{}, refuse(ReasonLocationConflict, http.StatusConflict, nil, "%s is applied from %s by %s, not from the named %s: name that location or none", what, where(found.Location), controller(found), where(p.Location))
 	case err == nil:
 		return found, nil
-	case errors.Is(err, target.ErrControllerGone):
+	case errors.Is(err, target.ErrControllerNotFound):
 	case errors.Is(err, target.ErrUnconfirmed):
 		return target.Target{}, refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%v: commit once the GitOps controller applied it", err)
 	case errors.Is(err, target.ErrRendered):
@@ -279,7 +279,7 @@ func (c *Committer) plan(ctx context.Context, p Part, t target.Target) (*layout.
 		switch f.Action {
 		case layout.Add:
 			if t.Controller.Object != nil && p.Object != nil && sameObject(obj, p.Object) {
-				return nil, refuse(ReasonOutsideDirectory, http.StatusConflict, nil, "%s is applied from %s by %s, but not from %s: change it in the file that defines it", describe(obj), where(t.Location), describe(t.Controller.Object), f.Path)
+				return nil, appliedElsewhere(obj, t, f.Path)
 			}
 		case layout.Missing:
 			return nil, c.missing(ctx, obj, t, f.Path)
@@ -298,13 +298,13 @@ func (c *Committer) missing(ctx context.Context, obj *unstructured.Unstructured,
 	found, err := c.cfg.Resolver.ForObject(ctx, obj)
 	switch {
 	case err == nil:
-		return refuse(ReasonOutsideDirectory, http.StatusConflict, nil, "%s is applied from %s by %s, but not from %s: change it in the file that defines it", describe(obj), where(found.Location), describe(found.Controller.Object), file)
+		return appliedElsewhere(obj, found, file)
 	case errors.Is(err, target.ErrNotPruned):
 		return refuse(ReasonKeptByController, http.StatusConflict, err, "%v: %s on %s is gone and the controller does not prune it, so no commit deletes it", err, file, where(t.Location))
-	case errors.Is(err, target.ErrUnconfirmed) && !errors.Is(err, target.ErrControllerGone):
+	case errors.Is(err, target.ErrUnconfirmed) && !errors.Is(err, target.ErrControllerNotFound):
 		return refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%v: commit once the GitOps controller applied it", err)
 	case errors.Is(err, target.ErrNotApplied):
-		return refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%s has no file at %s on %s, and no GitOps controller applies it: %v", describe(obj), file, where(t.Location), err)
+		return refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%s has no file at %s on %s, and no GitOps controller applies it: %v", describe.Object(obj), file, where(t.Location), err)
 	}
 	return err
 }
@@ -342,8 +342,22 @@ func disjoint(parts []PartResult) ([]forge.Change, error) {
 	return changes, nil
 }
 
+// appliedElsewhere refuses a change to obj at file, which t applies from
+// another file.
+func appliedElsewhere(obj *unstructured.Unstructured, t target.Target, file string) *Error {
+	return refuse(ReasonOutsideDirectory, http.StatusConflict, nil, "%s is applied from %s by %s, but not from %s: change it in the file that defines it", describe.Object(obj), where(t.Location), controller(t), file)
+}
+
+// controller names t's controller in a message.
+func controller(t target.Target) string {
+	if t.Controller.Object == nil {
+		return "its GitOps controller"
+	}
+	return describe.Object(t.Controller.Object)
+}
+
 func sameLocation(a, b provenance.Location) bool {
-	return strings.EqualFold(a.Repository.String(), b.Repository.String()) && a.Branch == b.Branch && path.Clean(a.Directory) == path.Clean(b.Directory)
+	return strings.EqualFold(a.Repository.String(), b.Repository.String()) && a.Branch == b.Branch && a.Directory == b.Directory
 }
 
 func sameObject(a, b *unstructured.Unstructured) bool {
@@ -352,14 +366,4 @@ func sameObject(a, b *unstructured.Unstructured) bool {
 
 func where(loc provenance.Location) string {
 	return fmt.Sprintf("%s@%s:%s", loc.Repository, loc.Branch, loc.Directory)
-}
-
-func describe(obj *unstructured.Unstructured) string {
-	if obj == nil {
-		return "a GitOps controller"
-	}
-	if obj.GetNamespace() == "" {
-		return fmt.Sprintf("%s %s", obj.GetKind(), obj.GetName())
-	}
-	return fmt.Sprintf("%s %s/%s", obj.GetKind(), obj.GetNamespace(), obj.GetName())
 }
