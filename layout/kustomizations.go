@@ -22,6 +22,31 @@ type kustomizationFile struct {
 
 func isKustomizationFile(name string) bool { return slices.Contains(kustomizationFiles[:], name) }
 
+func (b *builder) checkTransformations() error {
+	for _, directory := range []string{b.dir.Directory, b.dir.Path()} {
+		file, err := b.kustomizationOf(directory)
+		if err != nil {
+			return err
+		}
+		if file == nil {
+			continue
+		}
+		_, document, err := mapping(file.content)
+		if err != nil {
+			return err
+		}
+		for index := 0; index+1 < len(document.Content); index += 2 {
+			key := document.Content[index].Value
+			switch key {
+			case "apiVersion", "kind", "metadata", resourcesKey:
+			default:
+				return fmt.Errorf("%w: %s sets %s", ErrUnsupportedKustomization, file.path, key)
+			}
+		}
+	}
+	return nil
+}
+
 func (b *builder) kustomizationOf(directory string) (*kustomizationFile, error) {
 	var found []kustomizationFile
 	for _, name := range kustomizationFiles {

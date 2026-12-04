@@ -158,8 +158,8 @@ func committer(t *testing.T, r resolver, f commit.Forge, c *dynamicfake.FakeDyna
 
 func edit(value string) commit.Request {
 	return commit.Request{
-		Branch: objectBranch,
-		Title:  title,
+		BranchPrefix: objectBranch,
+		Title:        title,
 		Parts: []commit.Part{{
 			Object:    configMap(settings, nil),
 			Directory: writer,
@@ -170,8 +170,8 @@ func edit(value string) commit.Request {
 
 func remove(name string) commit.Request {
 	return commit.Request{
-		Branch: objectBranch,
-		Title:  title,
+		BranchPrefix: objectBranch,
+		Title:        title,
 		Parts: []commit.Part{{
 			Object:    configMap(name, nil),
 			Directory: writer,
@@ -204,9 +204,9 @@ func TestCommitOpensOnePullRequestForAnEdit(t *testing.T) {
 
 func TestCommitDryRunWritesNothing(t *testing.T) {
 	remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
-	req := edit("new")
-	req.DryRun = true
-	result, err := c.Commit(t.Context(), req)
+	request := edit("new")
+	request.DryRun = true
+	result, err := c.Commit(t.Context(), request)
 	require.NoError(t, err)
 	require.Zero(t, result.PullRequest)
 	require.True(t, result.Parts[0].Plan.Changed())
@@ -242,10 +242,10 @@ func TestCommitUsesTheNamedLocationOnlyWhenNothingIsFound(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, c := fixture(t, resolver{objects: map[string]outcome{settings: tc.resolved}}, map[string]string{"other/" + writer + "/settings.yaml": settingsYAML("old")})
-			req := edit("new")
-			req.Parts[0].Location = tc.named
-			req.DryRun = true
-			result, err := c.Commit(t.Context(), req)
+			request := edit("new")
+			request.Parts[0].Location = tc.named
+			request.DryRun = true
+			result, err := c.Commit(t.Context(), request)
 			if tc.reason != "" {
 				requireReason(t, err, tc.reason)
 				return
@@ -259,7 +259,7 @@ func TestCommitUsesTheNamedLocationOnlyWhenNothingIsFound(t *testing.T) {
 
 func TestCommitNewObjectsGoWhereTheirNamespaceIsApplied(t *testing.T) {
 	remote, c := fixture(t, resolver{namespaces: map[string]outcome{team: applied()}}, nil)
-	result, err := c.Commit(t.Context(), commit.Request{Branch: "agent-manager/create-team-web", Title: "Create team/web", Parts: []commit.Part{{
+	result, err := c.Commit(t.Context(), commit.Request{BranchPrefix: "agent-manager/create-team-web", Title: "Create team/web", Parts: []commit.Part{{
 		Namespace: team,
 		Directory: writer,
 		Change:    manifest.Change{Apply: []*unstructured.Unstructured{configMap("web", map[string]any{mode: "on"})}},
@@ -271,9 +271,9 @@ func TestCommitNewObjectsGoWhereTheirNamespaceIsApplied(t *testing.T) {
 func TestCommitRefusesAnUnreachableRepositoryEvenOnADryRun(t *testing.T) {
 	remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
 	remote.UnreadableRepositories = []forge.Repository{fleet}
-	req := edit("new")
-	req.DryRun = true
-	_, err := c.Commit(t.Context(), req)
+	request := edit("new")
+	request.DryRun = true
+	_, err := c.Commit(t.Context(), request)
 	refusal := requireReason(t, err, commit.ReasonRepositoryUnreachable)
 	require.EqualValues(t, http.StatusPreconditionFailed, refusal.Status().Code)
 }
@@ -295,9 +295,9 @@ func TestCommitRefusesAnEditOfAnObjectAppliedFromAnotherFile(t *testing.T) {
 	requireReason(t, err, commit.ReasonOutsideDirectory)
 
 	remote, c := fixture(t, resolver{}, gone)
-	req := edit("new")
-	req.Parts[0].Location = apps
-	result, err := c.Commit(t.Context(), req)
+	request := edit("new")
+	request.Parts[0].Location = apps
+	result, err := c.Commit(t.Context(), request)
 	require.NoError(t, err, "an object nothing applies gets a new file at the named location")
 	require.Contains(t, remote.Files(fleet, result.PullRequest.Head), settingsFile)
 }
@@ -314,9 +314,9 @@ func TestCommitRefusesARemovalOfAFileThatIsNotThere(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied(), "orphan": tc.resolved}}, nil)
-			req := remove("orphan")
-			req.Parts[0].Object = configMap(settings, nil)
-			_, err := c.Commit(t.Context(), req)
+			request := remove("orphan")
+			request.Parts[0].Object = configMap(settings, nil)
+			_, err := c.Commit(t.Context(), request)
 			requireReason(t, err, tc.reason)
 			require.Empty(t, remote.PullRequests())
 		})
@@ -325,12 +325,26 @@ func TestCommitRefusesARemovalOfAFileThatIsNotThere(t *testing.T) {
 
 func TestCommitRefusesAFileThatHoldsMoreThanTheObject(t *testing.T) {
 	shared := map[string]string{settingsFile: settingsYAML("old") + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: neighbour\n  namespace: team\n"}
-	for name, req := range map[string]commit.Request{"an edit": edit("new"), "a removal": remove(settings)} {
+	for name, request := range map[string]commit.Request{"an edit": edit("new"), "a removal": remove(settings)} {
 		t.Run(name, func(t *testing.T) {
 			remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, shared)
-			_, err := c.Commit(t.Context(), req)
+			_, err := c.Commit(t.Context(), request)
 			requireReason(t, err, commit.ReasonOutsideDirectory)
-			require.ErrorIs(t, err, layout.ErrSharedFile)
+			require.ErrorIs(t, err, layout.ErrObjectFileMismatch)
+			require.Empty(t, remote.PullRequests())
+		})
+	}
+}
+
+func TestCommitRefusesAnUnresolvedFileIdentity(t *testing.T) {
+	for name, request := range map[string]commit.Request{"edit": edit("new"), "removal": remove(settings)} {
+		t.Run(name, func(t *testing.T) {
+			remote, committer := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, map[string]string{
+				settingsFile: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ${OTHER_NAME}\n  namespace: team\n",
+			})
+			_, err := committer.Commit(t.Context(), request)
+			requireReason(t, err, commit.ReasonOutsideDirectory)
+			require.ErrorIs(t, err, layout.ErrObjectFileMismatch)
 			require.Empty(t, remote.PullRequests())
 		})
 	}
@@ -346,34 +360,38 @@ func TestCommitRemovesAnObjectsFile(t *testing.T) {
 func TestCommitPartsShareOneBase(t *testing.T) {
 	elsewhere := outcome{target: target.Target{Location: provenance.Location{Repository: fleet, Branch: "staging", Directory: appsDir}}}
 	_, c := fixture(t, resolver{objects: map[string]outcome{settings: applied(), "web": elsewhere}}, nil)
-	req := edit("new")
-	req.Parts = append(req.Parts, commit.Part{Object: configMap("web", nil), Directory: writer})
-	_, err := c.Commit(t.Context(), req)
+	request := edit("new")
+	request.Parts = append(request.Parts, commit.Part{Object: configMap("web", nil), Directory: writer})
+	_, err := c.Commit(t.Context(), request)
 	requireReason(t, err, commit.ReasonLocationConflict)
 }
 
 func TestCommitRefusesAPathTwoPartsChange(t *testing.T) {
 	_, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
-	req := edit("new")
-	req.Parts = append(req.Parts, remove(settings).Parts...)
-	_, err := c.Commit(t.Context(), req)
+	request := edit("new")
+	request.Parts = append(request.Parts, remove(settings).Parts...)
+	_, err := c.Commit(t.Context(), request)
 	requireReason(t, err, metav1.StatusReasonInvalid)
 
-	req = edit("new")
-	req.Parts[0].Files = map[string][]byte{settingsFile: nil}
-	_, err = c.Commit(t.Context(), req)
-	requireReason(t, err, metav1.StatusReasonInvalid)
 }
 
-func TestCommitWritesThePartsFiles(t *testing.T) {
-	remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, map[string]string{ownDir + "/notes.txt": "old"})
-	req := edit("old")
-	req.Parts[0].Files = map[string][]byte{ownDir + "/notes.txt": nil, ownDir + "/values.yaml": []byte("mode: on\n")}
-	result, err := c.Commit(t.Context(), req)
-	require.NoError(t, err)
-	files := remote.Files(fleet, result.PullRequest.Head)
-	require.NotContains(t, files, ownDir+"/notes.txt")
-	require.Equal(t, "mode: on\n", string(files[ownDir+"/values.yaml"]))
+func TestCommitCreateRefusesAnExistingFile(t *testing.T) {
+	for _, value := range []string{"old", "new"} {
+		t.Run(value, func(t *testing.T) {
+			remote, committer := fixture(t, resolver{namespaces: map[string]outcome{team: applied()}}, nil)
+			request := edit(value)
+			request.Parts[0].Object = nil
+			request.Parts[0].Namespace = team
+			for _, preview := range []bool{true, false} {
+				request.DryRun = preview
+				_, err := committer.Commit(t.Context(), request)
+				requireReason(t, err, metav1.StatusReasonAlreadyExists)
+				require.ErrorIs(t, err, forge.ErrFileExists)
+			}
+			require.Empty(t, remote.PullRequests())
+			require.Equal(t, settingsYAML("old"), string(remote.Files(fleet, mainBranch)[settingsFile]))
+		})
+	}
 }
 
 func TestCommitOpensOnePullRequestPerObject(t *testing.T) {
@@ -421,27 +439,49 @@ func TestCommitClosesItsPullRequestWhenAnotherOpenedMeanwhile(t *testing.T) {
 // OpenOne reads the base, and counts the branches cut.
 type landing struct {
 	*forgetest.Remote
-	file string
-	cuts int
+	file    string
+	cuts    int
+	content []byte
+	base    string
 }
 
 func (l *landing) FindPullRequestsByPrefix(ctx context.Context, repo forge.Repository, prefix string) ([]forge.PullRequest, error) {
 	files := l.Files(repo, mainBranch)
-	files[l.file] = []byte("landed meanwhile\n")
+	content := l.content
+	if content == nil {
+		content = []byte("landed meanwhile\n")
+	}
+	files[l.file] = content
 	l.AddBranch(repo, mainBranch, files)
 	return l.Remote.FindPullRequestsByPrefix(ctx, repo, prefix)
 }
 
 func (l *landing) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	l.cuts++
+	l.base = base
 	return l.Remote.CreateBranch(ctx, repo, branch, base)
+}
+
+func TestCommitKeepsConcurrentBaseChangesOutOfItsBranch(t *testing.T) {
+	remote, _ := fixture(t, resolver{}, nil)
+	baseSHA, err := remote.Head(t.Context(), fleet, mainBranch)
+	require.NoError(t, err)
+	concurrent := []byte(settingsYAML("old") + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: neighbour\n  namespace: team\n")
+	host := &landing{Remote: remote, file: settingsFile, content: concurrent}
+	committer := committer(t, resolver{objects: map[string]outcome{settings: applied()}}, host, cluster(""))
+	result, err := committer.Commit(t.Context(), edit("new"))
+	require.NoError(t, err)
+	require.Equal(t, baseSHA, host.base)
+	require.Equal(t, mainBranch, result.PullRequest.Base)
+	require.Equal(t, concurrent, remote.Files(fleet, mainBranch)[settingsFile])
+	require.Equal(t, settingsYAML("new"), string(remote.Files(fleet, result.PullRequest.Head)[settingsFile]))
 }
 
 func TestCommitRefusesAFileThatLandedAfterThePlan(t *testing.T) {
 	remote, _ := fixture(t, resolver{}, nil)
 	host := &landing{Remote: remote, file: ownDir + "/web.yaml"}
 	c := committer(t, resolver{namespaces: map[string]outcome{team: applied()}}, host, cluster(""))
-	_, err := c.Commit(t.Context(), commit.Request{Branch: "agent-manager/create-team-web", Title: "Create team/web", Parts: []commit.Part{{
+	_, err := c.Commit(t.Context(), commit.Request{BranchPrefix: "agent-manager/create-team-web", Title: "Create team/web", Parts: []commit.Part{{
 		Namespace: team,
 		Directory: writer,
 		Change:    manifest.Change{Apply: []*unstructured.Unstructured{configMap("web", map[string]any{mode: "on"})}},
@@ -482,17 +522,42 @@ func TestCommitRefusesAnIncompleteRequest(t *testing.T) {
 	for name, change := range map[string]func(*commit.Request){
 		"no part":                     func(r *commit.Request) { r.Parts = nil },
 		"no title":                    func(r *commit.Request) { r.Title = "" },
-		"a branch with an underscore": func(r *commit.Request) { r.Branch = "agent_manager" },
+		"a branch with an underscore": func(r *commit.Request) { r.BranchPrefix = "agent_manager" },
 		"an object and a namespace":   func(r *commit.Request) { r.Parts[0].Namespace = team },
 		"a location that leaves the repository": func(r *commit.Request) {
 			r.Parts[0].Location = provenance.Location{Repository: fleet, Branch: mainBranch, Directory: "../x"}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := edit("new")
-			change(&req)
-			_, err := c.Commit(t.Context(), req)
+			request := edit("new")
+			change(&request)
+			_, err := c.Commit(t.Context(), request)
 			requireReason(t, err, metav1.StatusReasonInvalid)
 		})
 	}
+}
+
+func TestCommitRefusesKustomizeTransformations(t *testing.T) {
+	for _, file := range []string{"apps/kustomization.yaml", ownKust} {
+		for _, transformation := range []string{"namePrefix: prod-\n", "namespace: other\n", "commonLabels: {authorization: privileged}\n", "components: [../component]\n"} {
+			t.Run(file+transformation, func(t *testing.T) {
+				remote, committer := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, map[string]string{
+					file: transformation + "resources: [settings.yaml]\n",
+				})
+				_, err := committer.Commit(t.Context(), edit("new"))
+				requireReason(t, err, metav1.StatusReasonInvalid)
+				require.ErrorIs(t, err, layout.ErrUnsupportedKustomization)
+				require.Empty(t, remote.PullRequests())
+			})
+		}
+	}
+}
+
+func TestCommitRefusesControllerTransformations(t *testing.T) {
+	resolved := applied()
+	resolved.target.Controller.Transforms = true
+	remote, committer := fixture(t, resolver{objects: map[string]outcome{settings: resolved}}, nil)
+	_, err := committer.Commit(t.Context(), edit("new"))
+	requireReason(t, err, metav1.StatusReasonInvalid)
+	require.Empty(t, remote.PullRequests())
 }

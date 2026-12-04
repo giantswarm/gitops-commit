@@ -26,7 +26,7 @@ type RevisionReader interface {
 // or pull in objects, so that a file of the directory can define an object
 // none of its documents names.
 var kustomizeTransforms = []string{
-	"namePrefix", "nameSuffix", "patches", "patchesStrategicMerge", "patchesJson6902",
+	"namespace", "namePrefix", "nameSuffix", "patches", "patchesStrategicMerge", "patchesJson6902",
 	"replacements", "transformers", "generators", "helmCharts", "vars",
 	"configMapGenerator", "secretGenerator",
 }

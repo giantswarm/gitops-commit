@@ -3,6 +3,7 @@ package forge_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -71,8 +72,8 @@ func path(t *testing.T, loc provenance.Location, name string) string {
 }
 
 func TestOpenOneCommitPerRepositoryAndTheCallersBody(t *testing.T) {
-	f, req, changes := fixture(t)
-	prs, err := forge.Open(t.Context(), f, req, changes)
+	f, request, changes := fixture(t)
+	prs, err := forge.Open(t.Context(), f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,21 +81,21 @@ func TestOpenOneCommitPerRepositoryAndTheCallersBody(t *testing.T) {
 		t.Fatalf("got %d pull requests, want one per repository", len(prs))
 	}
 	for _, repo := range []forge.Repository{repoA, repoB} {
-		commits := f.Commits(repo, req.Branch)
+		commits := f.Commits(repo, request.Branch)
 		if len(commits) != 1 {
-			t.Errorf("%s: %d commits on %s, want one", repo, len(commits), req.Branch)
+			t.Errorf("%s: %d commits on %s, want one", repo, len(commits), request.Branch)
 		}
-		if commits[0].Message != req.Title {
-			t.Errorf("%s: commit message %q, want %q", repo, commits[0].Message, req.Title)
+		if commits[0].Message != request.Title {
+			t.Errorf("%s: commit message %q, want %q", repo, commits[0].Message, request.Title)
 		}
 	}
-	tree := f.Files(repoA, req.Branch)
+	tree := f.Files(repoA, request.Branch)
 	for _, want := range []string{readme, "management-clusters/example/dex/kustomization.yaml", "management-clusters/example/dex/secret.enc.yaml", "management-clusters/example/portal/values.yaml"} {
 		if _, ok := tree[want]; !ok {
 			t.Errorf("%s: %s missing from the head tree", repoA, want)
 		}
 	}
-	if got := string(f.Files(repoB, req.Branch)["clients.yaml"]); got != "client: portal" {
+	if got := string(f.Files(repoB, request.Branch)["clients.yaml"]); got != "client: portal" {
 		t.Errorf("%s: clients.yaml = %q", repoB, got)
 	}
 	held := f.PullRequests()
@@ -102,10 +103,10 @@ func TestOpenOneCommitPerRepositoryAndTheCallersBody(t *testing.T) {
 		if pr.Repository != held[i].Repository || pr.Number != held[i].Number {
 			t.Fatalf("pull request %d does not match the remote's: %+v vs %+v", i, pr, held[i].PullRequest)
 		}
-		if held[i].Body != actionID || held[i].Title != req.Title {
+		if held[i].Body != actionID || held[i].Title != request.Title {
 			t.Errorf("%s#%d: title %q body %q, want the caller's", pr.Repository, pr.Number, held[i].Title, held[i].Body)
 		}
-		if pr.Head != req.Branch || pr.Base != mainBranch || pr.HeadSHA == "" {
+		if pr.Head != request.Branch || pr.Base != mainBranch || pr.HeadSHA == "" {
 			t.Errorf("%s#%d: head %q base %q sha %q", pr.Repository, pr.Number, pr.Head, pr.Base, pr.HeadSHA)
 		}
 	}
@@ -115,12 +116,12 @@ func TestOpenOneCommitPerRepositoryAndTheCallersBody(t *testing.T) {
 }
 
 func TestOpenAgainReusesTheOpenPullRequest(t *testing.T) {
-	f, req, changes := fixture(t)
-	first, err := forge.Open(t.Context(), f, req, changes)
+	f, request, changes := fixture(t)
+	first, err := forge.Open(t.Context(), f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := forge.Open(t.Context(), f, req, changes)
+	second, err := forge.Open(t.Context(), f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,20 +134,20 @@ func TestOpenAgainReusesTheOpenPullRequest(t *testing.T) {
 }
 
 func TestOpenRefusesBadInput(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	ctx := t.Context()
 	if _, err := forge.Open(ctx, f, forge.Request{Title: "x"}, changes); !errors.Is(err, forge.ErrInvalidRequest) {
 		t.Errorf("no branch: %v", err)
 	}
-	if _, err := forge.Open(ctx, f, req, []forge.Change{{Location: changes[0].Location}}); !errors.Is(err, forge.ErrNoFiles) {
+	if _, err := forge.Open(ctx, f, request, []forge.Change{{Location: changes[0].Location}}); !errors.Is(err, forge.ErrNoFiles) {
 		t.Errorf("no files: %v", err)
 	}
 	other := changes[1]
 	other.Location.Branch = "release"
-	if _, err := forge.Open(ctx, f, req, []forge.Change{changes[0], other}); !errors.Is(err, forge.ErrConflictingBase) {
+	if _, err := forge.Open(ctx, f, request, []forge.Change{changes[0], other}); !errors.Is(err, forge.ErrConflictingBase) {
 		t.Errorf("conflicting base: %v", err)
 	}
-	if _, err := forge.Open(ctx, f, req, []forge.Change{changes[0], changes[0]}); !errors.Is(err, forge.ErrDuplicatePath) {
+	if _, err := forge.Open(ctx, f, request, []forge.Change{changes[0], changes[0]}); !errors.Is(err, forge.ErrDuplicatePath) {
 		t.Errorf("duplicate path: %v", err)
 	}
 	if len(f.PullRequests()) != 0 {
@@ -155,9 +156,9 @@ func TestOpenRefusesBadInput(t *testing.T) {
 }
 
 func TestMergeRefusedBeforeApprovalAndBeforeGreen(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	ctx := t.Context()
-	prs, err := forge.Open(ctx, f, req, changes)
+	prs, err := forge.Open(ctx, f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +195,13 @@ func TestMergeRefusedBeforeApprovalAndBeforeGreen(t *testing.T) {
 }
 
 func TestMergeRefusedWhenTheHeadMoved(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	ctx := t.Context()
-	prs, err := forge.Open(ctx, f, req, changes)
+	prs, err := forge.Open(ctx, f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Commit(ctx, repoA, req.Branch, "someone else", map[string][]byte{"x": []byte("y")}); err != nil {
+	if err := f.Commit(ctx, repoA, request.Branch, "someone else", map[string][]byte{"x": []byte("y")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := forge.Merge(ctx, f, prs[0], true); !errors.Is(err, forge.ErrHeadMoved) {
@@ -212,9 +213,9 @@ func TestMergeRefusedWhenTheHeadMoved(t *testing.T) {
 }
 
 func TestMergeWithoutChecksHasNothingToWaitFor(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	ctx := t.Context()
-	prs, err := forge.Open(ctx, f, req, changes)
+	prs, err := forge.Open(ctx, f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,9 +225,9 @@ func TestMergeWithoutChecksHasNothingToWaitFor(t *testing.T) {
 }
 
 func TestAuthErrorFromTheRemoteIsErrAuthWithStatus(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	f.Fail[forge.OpCommit] = &forge.AuthError{Op: forge.OpCommit, Status: 403}
-	prs, err := forge.Open(t.Context(), f, req, changes)
+	prs, err := forge.Open(t.Context(), f, request, changes)
 	if !errors.Is(err, forge.ErrAuth) {
 		t.Fatalf("want ErrAuth, got %v", err)
 	}
@@ -240,9 +241,9 @@ func TestAuthErrorFromTheRemoteIsErrAuthWithStatus(t *testing.T) {
 }
 
 func TestOpenReturnsWhatLandedBeforeAnError(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	changes[2].Location.Branch = "missing"
-	prs, err := forge.Open(t.Context(), f, req, changes)
+	prs, err := forge.Open(t.Context(), f, request, changes)
 	if err == nil || len(prs) != 1 || prs[0].Repository != repoA {
 		t.Errorf("want repoA's pull request with the error, got %v / %v", prs, err)
 	}
@@ -253,9 +254,9 @@ func TestOpenReturnsWhatLandedBeforeAnError(t *testing.T) {
 // files, composed from the current main, land on a head that carries that
 // directory, in the pull request the first run opened.
 func TestOpenOntoAStaleBranchBringsItUpToDate(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	ctx := t.Context()
-	first, err := forge.Open(ctx, f, req, changes)
+	first, err := forge.Open(ctx, f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,22 +268,22 @@ func TestOpenOntoAStaleBranchBringsItUpToDate(t *testing.T) {
 	mainHead := mainCommits[len(mainCommits)-1].SHA
 	dexKustomization := path(t, changes[0].Location, "kustomization.yaml")
 	changes[0].Files[dexKustomization] = []byte("resources: [a, ../later]")
-	second, err := forge.Open(ctx, f, req, changes)
+	second, err := forge.Open(ctx, f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second[0].Number != first[0].Number || second[0].HeadSHA == first[0].HeadSHA {
 		t.Errorf("second run: %+v, want the first run's pull request on a new head", second[0])
 	}
-	tree := f.Files(repoA, req.Branch)
+	tree := f.Files(repoA, request.Branch)
 	if string(tree[later]) != "later" || string(tree[dexKustomization]) != "resources: [a, ../later]" {
 		t.Errorf("the head lacks main's later commit or the second run's files: %q", tree)
 	}
-	commits := f.Commits(repoA, req.Branch)
-	if len(commits) != 3 || commits[1].MergeParent != mainHead || commits[1].Message != "Merge branch 'main' into "+req.Branch || commits[2].Message != req.Title {
-		t.Errorf("commits on %s: %+v, want the first commit, the merge of main, the second commit", req.Branch, commits)
+	commits := f.Commits(repoA, request.Branch)
+	if len(commits) != 3 || commits[1].MergeParent != mainHead || commits[1].Message != "Merge branch 'main' into "+request.Branch || commits[2].Message != request.Title {
+		t.Errorf("commits on %s: %+v, want the first commit, the merge of main, the second commit", request.Branch, commits)
 	}
-	if commits := f.Commits(repoB, req.Branch); len(commits) != 2 {
+	if commits := f.Commits(repoB, request.Branch); len(commits) != 2 {
 		t.Errorf("%s: %d commits, want two and no merge: its base did not move", repoB, len(commits))
 	}
 }
@@ -292,21 +293,21 @@ func TestOpenOntoAStaleBranchBringsItUpToDate(t *testing.T) {
 // pull request, nothing is opened, and the branch head stays where the
 // earlier run left it.
 func TestOpenOntoAStaleBranchRefusesAConflict(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	ctx := t.Context()
 	changes[0].Files[readme] = []byte("the branch's readme")
-	first, err := forge.Open(ctx, f, req, changes)
+	first, err := forge.Open(ctx, f, request, changes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Commit(ctx, repoA, mainBranch, "someone else", map[string][]byte{readme: []byte("main's readme")}); err != nil {
 		t.Fatal(err)
 	}
-	prs, err := forge.Open(ctx, f, req, changes)
+	prs, err := forge.Open(ctx, f, request, changes)
 	if !errors.Is(err, forge.ErrStaleBranch) {
 		t.Fatalf("want ErrStaleBranch, got %v", err)
 	}
-	if !strings.Contains(err.Error(), repoA.String()+"@"+req.Branch) || !strings.Contains(err.Error(), first[0].URL) {
+	if !strings.Contains(err.Error(), repoA.String()+"@"+request.Branch) || !strings.Contains(err.Error(), first[0].URL) {
 		t.Errorf("the error does not name the branch and its pull request: %v", err)
 	}
 	if strings.Contains(err.Error(), generatedContent) {
@@ -315,7 +316,7 @@ func TestOpenOntoAStaleBranchRefusesAConflict(t *testing.T) {
 	if len(prs) != 0 {
 		t.Errorf("pull requests despite the refusal: %v", prs)
 	}
-	if commits := f.Commits(repoA, req.Branch); len(commits) != 1 || commits[0].SHA != first[0].HeadSHA {
+	if commits := f.Commits(repoA, request.Branch); len(commits) != 1 || commits[0].SHA != first[0].HeadSHA {
 		t.Errorf("the stale branch moved: %+v", commits)
 	}
 }
@@ -323,10 +324,10 @@ func TestOpenOntoAStaleBranchRefusesAConflict(t *testing.T) {
 // TestNoSecretValueInErrorsOrLogs: an error from any step names the operation,
 // never the content; and no package under forge or commit has a way to log at all.
 func TestNoSecretValueInErrorsOrLogs(t *testing.T) {
-	f, req, changes := fixture(t)
+	f, request, changes := fixture(t)
 	for _, op := range []string{forge.OpCreateBranch, forge.OpCommit, forge.OpOpenPullRequest} {
 		f.Fail = map[string]error{op: errors.New(op + " refused")}
-		_, err := forge.Open(t.Context(), f, req, changes)
+		_, err := forge.Open(t.Context(), f, request, changes)
 		if err == nil || strings.Contains(err.Error(), generatedContent) {
 			t.Errorf("%s: error carries the secret value: %v", op, err)
 		}
@@ -391,30 +392,30 @@ func TestOpenChecksTheAddedFilesOnTheCommitItCutsTheBranchFrom(t *testing.T) {
 	added := "a/new.yaml"
 	loc := location(t, repoA, mainBranch, "a")
 	change := forge.Change{Location: loc, Files: map[string][]byte{added: []byte("new")}, Added: []string{added}}
-	req := forge.Request{Branch: "agent-manager/create-new", Title: "Create new"}
+	request := forge.Request{Branch: "agent-manager/create-new", Title: "Create new"}
 
 	t.Run("a file the base carries with other content refuses, and no branch is left", func(t *testing.T) {
 		f := forgetest.NewRemote()
 		f.AddBranch(repoA, mainBranch, map[string][]byte{added: []byte("landed before")})
-		_, err := forge.Open(t.Context(), f, req, []forge.Change{change})
+		_, err := forge.Open(t.Context(), f, request, []forge.Change{change})
 		require.ErrorIs(t, err, forge.ErrFileExists)
-		_, err = f.Head(t.Context(), repoA, req.Branch)
+		_, err = f.Head(t.Context(), repoA, request.Branch)
 		require.Error(t, err, "the branch was cut")
 		require.Empty(t, f.PullRequests())
 	})
 	t.Run("the same content on the base passes", func(t *testing.T) {
 		f := forgetest.NewRemote()
 		f.AddBranch(repoA, mainBranch, map[string][]byte{added: []byte("new")})
-		_, err := forge.Open(t.Context(), f, req, []forge.Change{change})
+		_, err := forge.Open(t.Context(), f, request, []forge.Change{change})
 		require.NoError(t, err)
 	})
 	t.Run("a file landing after the check is not on the branch", func(t *testing.T) {
 		f := forgetest.NewRemote()
 		f.AddBranch(repoA, mainBranch, nil)
-		prs, err := forge.Open(t.Context(), &landing{Remote: f, file: "a/other.yaml"}, req, []forge.Change{change})
+		prs, err := forge.Open(t.Context(), &landing{Remote: f, file: "a/other.yaml"}, request, []forge.Change{change})
 		require.NoError(t, err)
 		require.Len(t, prs, 1)
-		files := f.Files(repoA, req.Branch)
+		files := f.Files(repoA, request.Branch)
 		require.Equal(t, []byte("new"), files[added])
 		require.NotContains(t, files, "a/other.yaml", "the branch was not cut at the commit Open checked")
 	})
@@ -423,7 +424,46 @@ func TestOpenChecksTheAddedFilesOnTheCommitItCutsTheBranchFrom(t *testing.T) {
 		f.AddBranch(repoA, mainBranch, nil)
 		bad := change
 		bad.Added = []string{"a/elsewhere.yaml"}
-		_, err := forge.Open(t.Context(), f, req, []forge.Change{bad})
+		_, err := forge.Open(t.Context(), f, request, []forge.Change{bad})
 		require.ErrorIs(t, err, forge.ErrInvalidRequest)
 	})
+}
+
+func TestOpenPinsTheBaseCommit(t *testing.T) {
+	const settingsPath = "a/settings.yaml"
+	for _, addFile := range []bool{false, true} {
+		t.Run(fmt.Sprint(addFile), func(t *testing.T) {
+			remote := forgetest.NewRemote()
+			remote.AddBranch(repoA, mainBranch, map[string][]byte{settingsPath: []byte("old")})
+			baseSHA, err := remote.Head(t.Context(), repoA, mainBranch)
+			require.NoError(t, err)
+			remote.AddBranch(repoA, mainBranch, map[string][]byte{settingsPath: []byte("old"), "a/concurrent.yaml": []byte("concurrent")})
+			change := forge.Change{Location: location(t, repoA, mainBranch, "a"), BaseSHA: baseSHA, Files: map[string][]byte{settingsPath: []byte("new")}}
+			if addFile {
+				change.Files["a/new.yaml"] = []byte("created")
+				change.Added = []string{"a/new.yaml"}
+			}
+			pullRequests, err := forge.Open(t.Context(), remote, forge.Request{Branch: "pinned", Title: "Update settings"}, []forge.Change{change})
+			require.NoError(t, err)
+			require.Len(t, pullRequests, 1)
+			require.Equal(t, mainBranch, pullRequests[0].Base)
+			require.NotContains(t, remote.Files(repoA, "pinned"), "a/concurrent.yaml")
+		})
+	}
+}
+
+func TestOpenRefusesConflictingOrInvalidBaseCommits(t *testing.T) {
+	remote := forgetest.NewRemote()
+	remote.AddBranch(repoA, mainBranch, nil)
+	baseSHA, err := remote.Head(t.Context(), repoA, mainBranch)
+	require.NoError(t, err)
+	first := forge.Change{Location: location(t, repoA, mainBranch, "a"), BaseSHA: baseSHA, Files: map[string][]byte{"a/one.yaml": []byte("one")}}
+	second := forge.Change{Location: first.Location, Files: map[string][]byte{"a/two.yaml": []byte("two")}}
+	request := forge.Request{Branch: "refused", Title: "Update settings"}
+	_, err = forge.Open(t.Context(), remote, request, []forge.Change{first, second})
+	require.ErrorIs(t, err, forge.ErrConflictingBase)
+	first.BaseSHA = "main"
+	_, err = forge.Open(t.Context(), remote, request, []forge.Change{first})
+	require.ErrorIs(t, err, forge.ErrInvalidRequest)
+	require.Empty(t, remote.PullRequests())
 }

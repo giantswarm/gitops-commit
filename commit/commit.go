@@ -1,11 +1,11 @@
-// Package commit lands a change to live Kubernetes objects in the GitOps
+// Package commit lands Kubernetes object changes in the GitOps
 // repository that applies them, as a pull request with the caller's identity.
 //
 // A Committer resolves where each object's file lives (target.Resolver), asks
 // the cluster whether it accepts the change from the caller (dryrun.Check),
 // renders and plans the files in the writer's directory (layout), and opens
-// one pull request per object (forge.OpenOne). Every refusal is an *Error
-// with a fixed reason.
+// one pull request per object (forge.OpenOne). Domain refusals are *Error;
+// transport and resolver failures preserve their causes.
 package commit
 
 import (
@@ -57,17 +57,17 @@ type Config struct {
 	FieldManager string
 }
 
-// Committer commits changes to live objects to Git.
+// Committer plans and opens pull requests for Kubernetes object changes.
 type Committer struct {
-	cfg Config
+	config Config
 }
 
-// New returns a Committer; every field of cfg is required.
-func New(cfg Config) (*Committer, error) {
-	if cfg.Resolver == nil || cfg.Cluster == nil || cfg.Mapper == nil || cfg.Forge == nil || cfg.FieldManager == "" {
+// New returns a Committer; every field of config is required.
+func New(config Config) (*Committer, error) {
+	if config.Resolver == nil || config.Cluster == nil || config.Mapper == nil || config.Forge == nil || config.FieldManager == "" {
 		return nil, errors.New("commit: resolver, cluster client, REST mapper, forge and field manager are required")
 	}
-	return &Committer{cfg: cfg}, nil
+	return &Committer{config: config}, nil
 }
 
 // Part is the change to one object, or to new objects in one namespace, in
@@ -81,6 +81,8 @@ type Part struct {
 	// Location is where the commit goes when no GitOps controller applies
 	// Object or Namespace from a file; zero when the caller names none. It
 	// is refused when a controller applies them from another location.
+	// A named fallback must be trusted configuration for a controller that
+	// does not transform submitted objects.
 	Location provenance.Location
 	// Directory is the writer's directory name under the location, one path
 	// segment ("agent-manager").
@@ -88,11 +90,8 @@ type Part struct {
 	// Change is the objects to write and remove. Its Prune is set from the
 	// resolved controller.
 	Change manifest.Change
-	// Files are other files of the writer's directory by repository-relative
-	// path, written as given; nil content removes the file.
-	Files map[string][]byte
-	// FileName names an object's file (layout.ObjectFiles); nil names it
-	// after the object.
+	// FileName returns one path segment before the kind-specific suffix;
+	// nil uses the object's name. It must be stable for each object.
 	FileName func(*unstructured.Unstructured) string
 }
 
@@ -100,12 +99,12 @@ type Part struct {
 // branch, and its pull request.
 type Request struct {
 	Parts []Part
-	// Branch identifies the object the pull request is about, as
+	// BranchPrefix identifies the object the pull request is about, as
 	// forge.OpenOne takes it: a stable branch-name prefix without
 	// underscores. The object gets one open pull request at a time.
-	Branch string
-	Title  string
-	Body   string
+	BranchPrefix string
+	Title        string
+	Body         string
 	// DryRun resolves, checks and plans everything and writes nothing to
 	// Git. The repository must be readable all the same.
 	DryRun bool
@@ -128,7 +127,7 @@ type PartResult struct {
 	Plan   *layout.Plan
 }
 
-// Commit commits req: it resolves every part's location, refuses parts that
+// Commit commits request: it resolves every part's location, refuses parts that
 // do not land in one repository and branch, checks that the caller can read
 // the repository, dry-runs every part on the cluster as the caller, plans
 // the files and refuses a plan that would change what the writer does not
@@ -142,91 +141,100 @@ type PartResult struct {
 //
 // Refusals are *Error. On an error after the pull request was opened, the
 // Result carries it.
-func (c *Committer) Commit(ctx context.Context, req Request) (Result, error) {
-	if err := validate(req); err != nil {
+func (c *Committer) Commit(ctx context.Context, request Request) (Result, error) {
+	if err := validate(request); err != nil {
 		return Result{}, err
 	}
-	targets := make([]target.Target, len(req.Parts))
-	for i, p := range req.Parts {
-		t, err := c.locate(ctx, p)
+	targets := make([]target.Target, len(request.Parts))
+	for i, part := range request.Parts {
+		resolvedTarget, err := c.locate(ctx, part)
 		if err != nil {
 			return Result{}, err
 		}
-		targets[i] = t
+		targets[i] = resolvedTarget
 	}
-	loc := targets[0].Location
-	for _, t := range targets[1:] {
-		if !strings.EqualFold(t.Repository.String(), loc.Repository.String()) || t.Branch != loc.Branch {
-			return Result{}, refuse(ReasonLocationConflict, http.StatusConflict, nil, "the parts land on %s@%s and %s@%s: one pull request takes one repository and branch", loc.Repository, loc.Branch, t.Repository, t.Branch)
+	location := targets[0].Location
+	for _, resolvedTarget := range targets[1:] {
+		if !strings.EqualFold(resolvedTarget.Repository.String(), location.Repository.String()) || resolvedTarget.Branch != location.Branch {
+			return Result{}, refuse(ReasonLocationConflict, http.StatusConflict, nil, "the parts land on %s@%s and %s@%s: one pull request takes one repository and branch", location.Repository, location.Branch, resolvedTarget.Repository, resolvedTarget.Branch)
 		}
 	}
-	readable, err := c.cfg.Forge.CanReadRepository(ctx, loc.Repository)
+	readable, err := c.config.Forge.CanReadRepository(ctx, location.Repository)
 	if err != nil {
 		return Result{}, fromForge(err)
 	}
 	if !readable {
-		return Result{}, refuse(ReasonRepositoryUnreachable, http.StatusPreconditionFailed, nil, "the caller's identity cannot read repository %s on the Git host", loc.Repository)
+		return Result{}, refuse(ReasonRepositoryUnreachable, http.StatusPreconditionFailed, nil, "the caller's identity cannot read repository %s on the Git host", location.Repository)
 	}
-	result := Result{Parts: make([]PartResult, len(req.Parts))}
-	for i, p := range req.Parts {
-		p.Change.Prune = targets[i].Controller.Prunes
-		if err := dryrun.Check(ctx, c.cfg.Cluster, c.cfg.Mapper, c.cfg.FieldManager, p.Change); err != nil {
+	baseSHA, err := c.config.Forge.Head(ctx, location.Repository, location.Branch)
+	if err != nil {
+		return Result{}, fromForge(err)
+	}
+	result := Result{Parts: make([]PartResult, len(request.Parts))}
+	for i, part := range request.Parts {
+		part.Change.Prune = targets[i].Controller.Prunes
+		if err := dryrun.Check(ctx, c.config.Cluster, c.config.Mapper, c.config.FieldManager, part.Change); err != nil {
 			return Result{}, fromDryRun(err)
 		}
-		plan, err := c.plan(ctx, p, targets[i])
+		plan, err := c.plan(ctx, part, targets[i], baseSHA)
 		if err != nil {
 			return Result{}, err
 		}
 		result.Parts[i] = PartResult{Target: targets[i], Plan: plan}
 	}
 	changes, err := disjoint(result.Parts)
-	if err != nil || req.DryRun || len(changes) == 0 {
+	if err != nil || request.DryRun || len(changes) == 0 {
 		return result, err
 	}
-	pr, err := forge.OpenOne(ctx, c.cfg.Forge, req.Branch, forge.Request{Title: req.Title, Body: req.Body}, changes)
+	for i := range changes {
+		changes[i].BaseSHA = baseSHA
+	}
+	pr, err := forge.OpenOne(ctx, c.config.Forge, request.BranchPrefix, forge.Request{Title: request.Title, Body: request.Body}, changes)
 	result.PullRequest = pr
 	return result, fromForge(err)
 }
 
-func validate(req Request) error {
+func validate(request Request) error {
 	switch {
-	case len(req.Parts) == 0:
+	case len(request.Parts) == 0:
 		return invalid("the request has no part")
-	case req.Branch == "" || strings.Contains(req.Branch, "_"):
-		return invalid("branch %q is not a branch-name prefix without underscores", req.Branch)
-	case req.Title == "":
+	case request.BranchPrefix == "" || strings.Contains(request.BranchPrefix, "_"):
+		return invalid("branch %q is not a branch-name prefix without underscores", request.BranchPrefix)
+	case request.Title == "":
 		return invalid("the request has no title")
 	}
-	for i, p := range req.Parts {
-		if (p.Object == nil) == (p.Namespace == "") {
+	for i, part := range request.Parts {
+		if (part.Object == nil) == (part.Namespace == "") {
 			return invalid("part %d needs an object or a namespace, not both", i)
 		}
-		if p.Location != (provenance.Location{}) {
-			named, err := provenance.Explicit(p.Location.Repository.String(), p.Location.Branch, p.Location.Directory)
-			if err != nil || named != p.Location {
-				return invalid("part %d names location %s@%s:%s, which provenance.Explicit does not return as it is", i, p.Location.Repository, p.Location.Branch, p.Location.Directory)
+		if part.Location != (provenance.Location{}) {
+			named, err := provenance.Explicit(part.Location.Repository.String(), part.Location.Branch, part.Location.Directory)
+			if err != nil || named != part.Location {
+				return invalid("part %d names location %s@%s:%s, which provenance.Explicit does not return as it is", i, part.Location.Repository, part.Location.Branch, part.Location.Directory)
 			}
 		}
 	}
 	return nil
 }
 
-// locate returns where p goes: the resolved target, or the named location
-// when nothing applies p's object or namespace from a file.
-func (c *Committer) locate(ctx context.Context, p Part) (target.Target, error) {
-	what := "namespace " + p.Namespace
+// locate returns where part goes: the resolved target, or the named location
+// when nothing applies part's object or namespace from a file.
+func (c *Committer) locate(ctx context.Context, part Part) (target.Target, error) {
+	what := "namespace " + part.Namespace
 	var found target.Target
 	var err error
-	if p.Object != nil {
-		what = describe.Object(p.Object)
-		found, err = c.cfg.Resolver.ForObject(ctx, p.Object)
+	if part.Object != nil {
+		what = describe.Object(part.Object)
+		found, err = c.config.Resolver.ForObject(ctx, part.Object)
 	} else {
-		found, err = c.cfg.Resolver.ForNamespace(ctx, p.Namespace)
+		found, err = c.config.Resolver.ForNamespace(ctx, part.Namespace)
 	}
-	named := p.Location != (provenance.Location{})
+	named := part.Location != (provenance.Location{})
 	switch {
-	case err == nil && named && !sameLocation(found.Location, p.Location):
-		return target.Target{}, refuse(ReasonLocationConflict, http.StatusConflict, nil, "%s is applied from %s by %s, not from the named %s: name that location or none", what, where(found.Location), controller(found), where(p.Location))
+	case err == nil && named && !sameLocation(found.Location, part.Location):
+		return target.Target{}, refuse(ReasonLocationConflict, http.StatusConflict, nil, "%s is applied from %s by %s, not from the named %s: name that location or none", what, where(found.Location), controller(found), where(part.Location))
+	case err == nil && found.Controller.Transforms:
+		return target.Target{}, invalid("%s transforms manifests before apply; render its output before authorizing a change", controller(found))
 	case err == nil:
 		return found, nil
 	case errors.Is(err, target.ErrControllerNotFound):
@@ -241,50 +249,48 @@ func (c *Committer) locate(ctx context.Context, p Part) (target.Target, error) {
 	if !named {
 		return target.Target{}, refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%v: name a location to commit it to", err)
 	}
-	return target.Target{Location: p.Location}, nil
+	return target.Target{Location: part.Location}, nil
 }
 
-// plan renders p in the writer's directory of t and refuses a plan that
+// plan renders part in the writer's directory of resolvedTarget and refuses a plan that
 // changes what the writer does not own.
-func (c *Committer) plan(ctx context.Context, p Part, t target.Target) (*layout.Plan, error) {
-	dir := layout.Directory{Location: t.Location, Name: p.Directory}
-	write, remove, err := layout.ObjectFiles(dir, p.Change, p.FileName)
+func (c *Committer) plan(ctx context.Context, part Part, resolvedTarget target.Target, baseSHA string) (*layout.Plan, error) {
+	dir := layout.Directory{Location: resolvedTarget.Location, Name: part.Directory}
+	write, remove, err := layout.ObjectFiles(dir, part.Change, part.FileName)
 	if err != nil {
 		return nil, invalid("%v", err)
 	}
 	objects := map[string]*unstructured.Unstructured{}
-	for _, obj := range slices.Concat(p.Change.Apply, p.Change.Remove) {
-		file, _ := dir.FileOf(obj, p.FileName)
-		objects[file] = obj
+	for _, object := range slices.Concat(part.Change.Apply, part.Change.Remove) {
+		file, _ := dir.FileOf(object, part.FileName)
+		objects[file] = object
 	}
-	for file, content := range p.Files {
-		if _, ok := objects[file]; ok {
-			return nil, invalid("%s is both an object's file and one of the part's files", file)
-		}
-		if content == nil {
-			remove = append(remove, file)
-		} else {
-			write[file] = content
-		}
-	}
-	plan, err := layout.Build(ctx, c.cfg.Forge, dir, write, remove)
+	plan, err := layout.Build(ctx, revisionReader{Reader: c.config.Forge, revision: baseSHA}, dir, write, remove, layout.WithoutTransformations())
 	if err != nil {
+		if errors.Is(err, layout.ErrUnsupportedKustomization) {
+			refusal := invalid("%v", err)
+			refusal.Err = err
+			return nil, refusal
+		}
 		return nil, fromForge(err)
 	}
-	for _, f := range plan.Files {
-		obj, ok := objects[f.Path]
+	for _, file := range plan.Files {
+		object, ok := objects[file.Path]
 		if !ok {
 			continue
 		}
-		switch f.Action {
+		if part.Namespace != "" && (file.Action == layout.Update || file.Action == layout.Unchanged) {
+			return nil, fromForge(fmt.Errorf("%w: %s on %s", forge.ErrFileExists, file.Path, where(resolvedTarget.Location)))
+		}
+		switch file.Action {
 		case layout.Add:
-			if t.Controller.Object != nil && p.Object != nil && sameObject(obj, p.Object) {
-				return nil, appliedElsewhere(obj, t, f.Path)
+			if resolvedTarget.Controller.Object != nil && part.Object != nil && sameObject(object, part.Object) {
+				return nil, appliedElsewhere(object, resolvedTarget, file.Path)
 			}
 		case layout.Missing:
-			return nil, c.missing(ctx, obj, t, f.Path)
+			return nil, c.missing(ctx, object, resolvedTarget, file.Path)
 		case layout.Update, layout.Remove:
-			if err := c.ownFile(ctx, t.Location, f.Path, obj); err != nil {
+			if err := c.checkObjectFile(ctx, resolvedTarget.Location, baseSHA, file.Path, object); err != nil {
 				return nil, err
 			}
 		}
@@ -292,33 +298,42 @@ func (c *Committer) plan(ctx context.Context, p Part, t target.Target) (*layout.
 	return plan, nil
 }
 
-// missing is the refusal of a removal of obj's file, which the base does not
-// carry: why obj is on the cluster all the same.
-func (c *Committer) missing(ctx context.Context, obj *unstructured.Unstructured, t target.Target, file string) error {
-	found, err := c.cfg.Resolver.ForObject(ctx, obj)
+// missing is the refusal of a removal of object's file, which the base does not
+// carry: why object is on the cluster all the same.
+func (c *Committer) missing(ctx context.Context, object *unstructured.Unstructured, resolvedTarget target.Target, file string) error {
+	found, err := c.config.Resolver.ForObject(ctx, object)
 	switch {
 	case err == nil:
-		return appliedElsewhere(obj, found, file)
+		return appliedElsewhere(object, found, file)
 	case errors.Is(err, target.ErrNotPruned):
-		return refuse(ReasonKeptByController, http.StatusConflict, err, "%v: %s on %s is gone and the controller does not prune it, so no commit deletes it", err, file, where(t.Location))
+		return refuse(ReasonKeptByController, http.StatusConflict, err, "%v: %s on %s is gone and the controller does not prune it, so no commit deletes it", err, file, where(resolvedTarget.Location))
 	case errors.Is(err, target.ErrUnconfirmed) && !errors.Is(err, target.ErrControllerNotFound):
 		return refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%v: commit once the GitOps controller applied it", err)
 	case errors.Is(err, target.ErrNotApplied):
-		return refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%s has no file at %s on %s, and no GitOps controller applies it: %v", describe.Object(obj), file, where(t.Location), err)
+		return refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%s has no file at %s on %s, and no GitOps controller applies it: %v", describe.Object(object), file, where(resolvedTarget.Location), err)
 	}
 	return err
 }
 
-// ownFile refuses to rewrite or remove file unless it holds obj alone.
-func (c *Committer) ownFile(ctx context.Context, loc provenance.Location, file string, obj *unstructured.Unstructured) error {
-	content, err := c.cfg.Forge.ReadFile(ctx, loc.Repository, loc.Branch, file)
+// checkObjectFile refuses to rewrite or remove file unless it holds object alone.
+func (c *Committer) checkObjectFile(ctx context.Context, location provenance.Location, baseSHA, file string, object *unstructured.Unstructured) error {
+	content, err := c.config.Forge.ReadFile(ctx, location.Repository, baseSHA, file)
 	if err != nil {
 		return fromForge(err)
 	}
-	if err := layout.OwnFile(content, obj); err != nil {
-		return refuse(ReasonOutsideDirectory, http.StatusConflict, err, "%s on %s: %v: move the other objects to files of their own", file, where(loc), err)
+	if err := layout.CheckObjectFile(content, object); err != nil {
+		return refuse(ReasonOutsideDirectory, http.StatusConflict, err, "%s on %s: %v: use a file that explicitly defines only this object", file, where(location), err)
 	}
 	return nil
+}
+
+type revisionReader struct {
+	forge.Reader
+	revision string
+}
+
+func (r revisionReader) ReadFile(ctx context.Context, repository provenance.Repository, _, file string) ([]byte, error) {
+	return r.Reader.ReadFile(ctx, repository, r.revision, file)
 }
 
 // disjoint is the changes of the parts that change a file, refusing a path
@@ -326,11 +341,11 @@ func (c *Committer) ownFile(ctx context.Context, loc provenance.Location, file s
 func disjoint(parts []PartResult) ([]forge.Change, error) {
 	owner := map[string]int{}
 	var changes []forge.Change
-	for i, p := range parts {
-		if !p.Plan.Changed() {
+	for i, part := range parts {
+		if !part.Plan.Changed() {
 			continue
 		}
-		change := p.Plan.Change()
+		change := part.Plan.Change()
 		for file := range change.Files {
 			if j, ok := owner[file]; ok {
 				return nil, invalid("parts %d and %d both change %s", j, i, file)
@@ -342,18 +357,15 @@ func disjoint(parts []PartResult) ([]forge.Change, error) {
 	return changes, nil
 }
 
-// appliedElsewhere refuses a change to obj at file, which t applies from
-// another file.
-func appliedElsewhere(obj *unstructured.Unstructured, t target.Target, file string) *Error {
-	return refuse(ReasonOutsideDirectory, http.StatusConflict, nil, "%s is applied from %s by %s, but not from %s: change it in the file that defines it", describe.Object(obj), where(t.Location), controller(t), file)
+func appliedElsewhere(object *unstructured.Unstructured, resolvedTarget target.Target, file string) *Error {
+	return refuse(ReasonOutsideDirectory, http.StatusConflict, nil, "%s is applied from %s by %s, but not from %s: change it in the file that defines it", describe.Object(object), where(resolvedTarget.Location), controller(resolvedTarget), file)
 }
 
-// controller names t's controller in a message.
-func controller(t target.Target) string {
-	if t.Controller.Object == nil {
+func controller(resolvedTarget target.Target) string {
+	if resolvedTarget.Controller.Object == nil {
 		return "its GitOps controller"
 	}
-	return describe.Object(t.Controller.Object)
+	return describe.Object(resolvedTarget.Controller.Object)
 }
 
 func sameLocation(a, b provenance.Location) bool {
@@ -364,6 +376,6 @@ func sameObject(a, b *unstructured.Unstructured) bool {
 	return a.GroupVersionKind().GroupKind() == b.GroupVersionKind().GroupKind() && a.GetNamespace() == b.GetNamespace() && a.GetName() == b.GetName()
 }
 
-func where(loc provenance.Location) string {
-	return fmt.Sprintf("%s@%s:%s", loc.Repository, loc.Branch, loc.Directory)
+func where(location provenance.Location) string {
+	return fmt.Sprintf("%s@%s:%s", location.Repository, location.Branch, location.Directory)
 }

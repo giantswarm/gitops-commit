@@ -35,4 +35,7 @@ The `forge`, `target`, and `provenance` names describe this library's GitOps mod
 - `target.ErrControllerNotFound` (an `ErrUnconfirmed`), `target.ErrNotPruned` and `target.ErrRendered` (each an `ErrNotApplied`): labels naming a Kustomization that does not exist were `ErrUnconfirmed` and still match it.
 - `layout.Build` reports a removal of a file the base does not carry as `layout.Missing` in `Plan.Files`; code that reads every file as a change skips it.
 - `forge.Change.Added`, filled by `layout.Plan.Change`: `forge.Open` refuses an added file the base carries with `forge.ErrFileExists` before it writes anything, cuts the branch at the commit it checked, and then needs a remote that implements `forge.Reader` and `forge.HeadReader`. `forge.Remote.CreateBranch` takes a commit SHA as well as a branch name as its base.
-- `forge.Linker`, `layout.DefiningFiles`, `layout.Directory.FileOf`, `layout.OwnFile`, `flux.LabelHelmReleaseName` and `LabelHelmReleaseNamespace`.
+- `forge.Linker`, `layout.DefiningFiles`, `layout.Directory.FileOf`, `layout.CheckObjectFile`, `flux.LabelHelmReleaseName` and `LabelHelmReleaseNamespace`.
+- `commit.Part` accepts object changes only; raw-file workflows use `layout.Build` and `forge.Open` with their own authorization checks.
+- `forge.Change.BaseSHA` pins the branch cut to the commit used for planning.
+- `Controller.Transforms` reports controller-side changes to manifest content or identity. `Committer` refuses them and Kustomize transformations instead of authorizing raw objects whose rendered output can differ.

@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	kubeyaml "k8s.io/apimachinery/pkg/util/yaml"
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -34,15 +35,15 @@ func (d Directory) FileOf(obj *unstructured.Unstructured, name func(*unstructure
 	return d.ObjectFile(obj.GetKind(), n), nil
 }
 
-// ErrSharedFile refuses to rewrite or remove an object's file that holds
-// more than that object: the other documents would go with it.
-var ErrSharedFile = errors.New("the file holds more than the object")
+// ErrObjectFileMismatch refuses a file without one explicitly matching object.
+var ErrObjectFileMismatch = errors.New("the file does not hold one matching object")
 
-// OwnFile returns nil when content, an object's file, holds one document and
-// that document is obj or may be (see DefiningFiles), and ErrSharedFile
-// otherwise: a writer that rewrites or removes the file then changes nothing
-// but obj.
-func OwnFile(content []byte, obj *unstructured.Unstructured) error {
+// CheckObjectFile requires one document with obj's API group, kind, name and
+// namespace. An encrypted, substituted or incomplete identity is refused.
+func CheckObjectFile(content []byte, obj *unstructured.Unstructured) error {
+	if obj == nil || obj.GetAPIVersion() == "" || obj.GetKind() == "" || obj.GetName() == "" {
+		return ErrObjectFileMismatch
+	}
 	decoder := kubeyaml.NewYAMLOrJSONDecoder(bytes.NewReader(content), 4096)
 	var docs []map[string]any
 	for {
@@ -52,7 +53,7 @@ func OwnFile(content []byte, obj *unstructured.Unstructured) error {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("%w: it does not parse", ErrSharedFile)
+			return fmt.Errorf("%w: it does not parse", ErrObjectFileMismatch)
 		}
 		if doc != nil {
 			docs = append(docs, doc)
@@ -60,11 +61,26 @@ func OwnFile(content []byte, obj *unstructured.Unstructured) error {
 	}
 	switch {
 	case len(docs) != 1:
-		return fmt.Errorf("%w: it holds %d documents", ErrSharedFile, len(docs))
-	case !documentDefines(docs[0], obj) || docs[0]["items"] != nil:
-		return fmt.Errorf("%w: its document is not %s %s", ErrSharedFile, obj.GetKind(), obj.GetName())
+		return fmt.Errorf("%w: it holds %d documents", ErrObjectFileMismatch, len(docs))
+	case !explicitIdentity(docs[0], obj) || docs[0]["items"] != nil:
+		return fmt.Errorf("%w: its document is not %s %s", ErrObjectFileMismatch, obj.GetKind(), obj.GetName())
 	}
 	return nil
+}
+
+func explicitIdentity(document map[string]any, object *unstructured.Unstructured) bool {
+	manifest := &unstructured.Unstructured{Object: document}
+	apiVersion := manifest.GetAPIVersion()
+	groupVersion, err := schema.ParseGroupVersion(apiVersion)
+	if err != nil || apiVersion == "" {
+		return false
+	}
+	for _, value := range []string{apiVersion, manifest.GetKind(), manifest.GetName(), manifest.GetNamespace()} {
+		if opaque(value) {
+			return false
+		}
+	}
+	return groupVersion.Group == object.GroupVersionKind().Group && manifest.GetKind() == object.GetKind() && manifest.GetName() == object.GetName() && manifest.GetNamespace() == object.GetNamespace()
 }
 
 // ObjectFiles turns change into the files Build takes: write holds each

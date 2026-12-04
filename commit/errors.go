@@ -28,7 +28,7 @@ const (
 	// or branches.
 	ReasonLocationConflict metav1.StatusReason = "LocationConflict"
 	// ReasonOutsideDirectory: the object is applied from a file outside the
-	// writer's directory, or its file holds more than the object.
+	// writer's directory, or its file does not hold one explicitly matching object.
 	ReasonOutsideDirectory metav1.StatusReason = "OutsideDirectory"
 	// ReasonKeptByController: the object's file left Git and its controller
 	// does not prune it; no commit removes it from the cluster.
@@ -115,7 +115,7 @@ func fromForge(err error) error {
 		e.PullRequest = conflict.Existing
 		return e
 	case errors.Is(err, forge.ErrFileExists):
-		return refuse(metav1.StatusReasonAlreadyExists, http.StatusConflict, err, "%v: it landed since the change was composed; nothing was written", err)
+		return refuse(metav1.StatusReasonAlreadyExists, http.StatusConflict, err, "%v: a create cannot replace an existing file; nothing was written", err)
 	}
 	return err
 }

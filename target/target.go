@@ -71,10 +71,16 @@ type Controller struct {
 	// leave the location. A change prunes nothing through a controller that
 	// does not.
 	Prunes bool
+	// Transforms reports controller configuration that can change manifest
+	// content or identity before apply. A direct-object dry run cannot
+	// authorize the resulting objects without rendering them.
+	Transforms bool
 }
 
 // Resolver returns the commit target of a live object or of a new object.
 type Resolver interface {
+	// Successful targets must report controller-side transformations in
+	// Controller.Transforms, separately from transformations in source files.
 	// ForObject returns the target of obj, an object read from the cluster
 	// the resolver reads objects on: where its file lives. ErrNotApplied
 	// when no GitOps tool applies obj from a file.

@@ -49,6 +49,7 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	}
 	environment := &envtest.Environment{}
+	environment.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "192.0.2.1")
 	admin, err := environment.Start()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start envtest: %v\n", err)

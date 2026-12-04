@@ -140,8 +140,19 @@ func (e *SecretError) Error() string {
 type Option func(*options)
 
 type options struct {
-	replace   map[string]bool
-	encrypted map[string]bool
+	replace      map[string]bool
+	encrypted    map[string]bool
+	noTransforms bool
+}
+
+// ErrUnsupportedKustomization refuses settings outside the resource-only
+// Kustomization subset supported by direct-object authorization.
+var ErrUnsupportedKustomization = errors.New("Kustomization settings are unsupported for direct-object authorization")
+
+// WithoutTransformations requires both the writer's and parent's
+// Kustomization to contain only resource entries and document metadata.
+func WithoutTransformations() Option {
+	return func(options *options) { options.noTransforms = true }
 }
 
 // ErrEncryptedFile refuses a ready-encrypted file that does not fit its
@@ -229,6 +240,11 @@ func Build(ctx context.Context, r forge.Reader, dir Directory, write map[string]
 	}
 	for _, opt := range opts {
 		opt(&b.opts)
+	}
+	if b.opts.noTransforms {
+		if err := b.checkTransformations(); err != nil {
+			return nil, err
+		}
 	}
 	for p := range b.opts.replace {
 		if _, ok := write[p]; !ok {

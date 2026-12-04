@@ -227,7 +227,14 @@ func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (r
 		return resolved{}, err
 	}
 	targetNamespace, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
-	return resolved{Target: target.Target{Location: loc, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
+	transforms := false
+	for _, field := range []string{"commonMetadata", "postBuild", "namePrefix", "nameSuffix", "patches", "images", "targetNamespace", "buildMetadata", "components"} {
+		if value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field); found && value != nil {
+			transforms = true
+			break
+		}
+	}
+	return resolved{Target: target.Target{Location: loc, Controller: target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms}}, targetNamespace: targetNamespace}, nil
 }
 
 // pruneOff reports whether obj opts out of pruning with the prune label or

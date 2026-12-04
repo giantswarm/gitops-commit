@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -17,6 +19,7 @@ import (
 )
 
 const (
+	branchKey  = "branch"
 	branch     = "main"
 	agentsName = "agents"
 	fluxNS     = "flux-system"
@@ -111,9 +114,9 @@ func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	oci.Object["spec"].(map[string]any)["sourceRef"] = map[string]any{kindKey: "OCIRepository", nameKey: "oci"}
 	objs := []runtime.Object{
 		kustomization(fluxNS, agentsName, agentsName, "./agents", []string{listed, "_team-a__Namespace", "_team__reader_rbac.authorization.k8s.io_ClusterRole"}),
-		gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{"branch": branch}),
+		gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{branchKey: branch}),
 		kustomization(fluxNS, "other", "other", "./other", []string{"other_x__ConfigMap"}),
-		gitRepository(fluxNS, "other", "ssh://git@github.com/giantswarm/other.git", map[string]any{"branch": branch}),
+		gitRepository(fluxNS, "other", "ssh://git@github.com/giantswarm/other.git", map[string]any{branchKey: branch}),
 		kustomization(fluxNS, "fresh", agentsName, "./fresh", nil),
 		keeper(),
 		kustomization(fluxNS, "pinned", "pinned", "./pinned", []string{"team-a_pinned__ConfigMap"}),
@@ -390,6 +393,26 @@ func TestFluxForNamespace(t *testing.T) {
 			if got.Directory != tc.want {
 				t.Errorf("directory = %q, want %q", got.Directory, tc.want)
 			}
+		})
+	}
+}
+
+func TestFluxReportsControllerTransformations(t *testing.T) {
+	for field, value := range map[string]any{
+		"commonMetadata": map[string]any{"labels": map[string]any{"team": "test"}},
+		"postBuild":      map[string]any{"substitute": map[string]any{"name": "settings"}},
+		"namePrefix":     "prod-", "nameSuffix": "-prod", "targetNamespace": teamA,
+		"patches":       []any{map[string]any{"patch": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: listed\n"}},
+		"images":        []any{map[string]any{"name": "server", "newTag": "1.0.0"}},
+		"buildMetadata": []any{"originAnnotations"}, "components": []any{"../component"},
+	} {
+		t.Run(field, func(t *testing.T) {
+			kustomization := kustomization(fluxNS, agentsName, agentsName, "./apps", []string{"team-a_listed__ConfigMap"})
+			require.NoError(t, unstructured.SetNestedField(kustomization.Object, value, "spec", field))
+			resolver := flux.NewResolver(client(kustomization, gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{branchKey: branch})))
+			resolved, err := resolver.ForObject(t.Context(), object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)))
+			require.NoError(t, err)
+			require.True(t, resolved.Controller.Transforms)
 		})
 	}
 }

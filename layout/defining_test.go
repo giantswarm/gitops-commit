@@ -72,3 +72,19 @@ func TestDefiningFilesMatchesTheNamespace(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"apps/no-namespace.yaml"}, got)
 }
+
+func TestDefiningFilesIncludesNamespaceTransformations(t *testing.T) {
+	object := &unstructured.Unstructured{}
+	object.SetAPIVersion("v1")
+	object.SetKind("ConfigMap")
+	object.SetNamespace("team")
+	object.SetName("settings")
+	remote := forgetest.NewRemote()
+	remote.AddBranch(repo, mainBranch, map[string][]byte{
+		"apps/kustomization.yaml": []byte("namespace: team\nresources: [settings.yaml]\n"),
+		"apps/settings.yaml":      []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: other\n"),
+	})
+	files, err := DefiningFiles(t.Context(), remote, repo, mainBranch, "apps", object)
+	require.NoError(t, err)
+	require.Equal(t, []string{"apps/kustomization.yaml"}, files)
+}
