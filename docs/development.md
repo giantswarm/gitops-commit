@@ -132,6 +132,27 @@ The cluster's Flux Kustomization inherits the Organization's source, service acc
 
 A writer adding objects later, such as node pools, uses its own `Directory` under the cluster directory.
 
+### `commit`: commit a change to live objects
+
+`commit.New(commit.Config{Resolver, Cluster, Mapper, Forge, FieldManager})` returns a `Committer`. `Resolver` finds where files live, normally with the manager's ServiceAccount (`target/flux`). `Cluster` and `Mapper` are the caller's dynamic client and a RESTMapper for the dry run, and `Forge` is the Git host with the caller's identity (`forge/github`). `Cluster` and `Forge` must act as the same caller: the dry run says nothing about a commit made with another identity.
+
+`Commit(ctx, commit.Request{Parts, Branch, Title, Body, DryRun})` lands every part in one pull request. A `Part` carries the live `Object` it changes, or the `Namespace` of new objects; an optional `Location` the caller names; the writer's `Directory` name; the `Change` as objects; other `Files` of the directory by repository-relative path (nil content removes one); and `FileName`, which names an object's file (nil: after the object). `Branch` identifies the object for `forge.OpenOne`: a stable branch-name prefix without underscores.
+
+`Commit` runs in this order, and stops at the first refusal:
+
+1. **Locate** each part with `Resolver.ForObject` or `ForNamespace`. A named `Location` is used only when nothing applies the object or namespace: `target.ErrNotApplied`, `ErrControllerGone`, or `ErrTargetNamespace`. A found location that differs from the named one is `LocationConflict`. An unconfirmed object (`ErrUnconfirmed` other than a gone controller) and a rendered one (`ErrRendered`) are `NotGitOpsApplied`, even with a named location; so is an object nothing applies when no location is named. On another cluster, `flux.NewRemoteResolver` confirms an object only through the one Kustomization that applies through the cluster's kubeconfig Secret and lists it.
+2. **One base:** every part lands in one repository and branch, or `LocationConflict`.
+3. **Reachable:** `Forge.CanReadRepository`, even on a dry run, or `RepositoryUnreachable`.
+4. **Dry run** each part with `dryrun.Check` as the caller, its `Change.Prune` set from the resolved controller (false at a named location). The cluster's refusal is returned with the API server's own status (`Forbidden`, `Invalid`, ...), its message naming every refused object.
+5. **Plan** each part with `layout.ObjectFiles` and `layout.Build` in the writer's directory, then refuse:
+   - a new file for the part's `Object` when a controller applies it: its file is elsewhere (`OutsideDirectory`);
+   - a removal of a file the base does not carry (`layout.Missing`): `OutsideDirectory` when a controller applies the object from another file, `KeptByController` when its controller does not prune it (`target.ErrNotPruned`), `NotGitOpsApplied` otherwise;
+   - an update or removal of an object's file that holds more than the object (`layout.OwnFile`, `OutsideDirectory`);
+   - a path that two parts change, written by one and removed by another or written twice (`Invalid`).
+6. **Open** the pull request with `forge.OpenOne`, unless it is a dry run or nothing changes. An object with an open pull request is `PullRequestOpen`; a pull request for the object opened meanwhile closes this call's own, `PullRequestClosed`; both carry the open pull request in `Error.PullRequest`. A file the plan adds that is on the branch once cut is `AlreadyExists`.
+
+Every refusal is a `*commit.Error` implementing `apierrors.APIStatus`, so `apierrors.ReasonForError` reads its reason. A Git host that refuses the caller's identity is `Unauthorized` (401) or `Forbidden` (403); the message says whether a read or a write was refused, and the error unwraps to the `forge.AuthError`, whose `Write` tells them apart. Remediation, such as sign-in, stays with the caller. Errors that are no refusal, such as a failed read, are returned as they are.
+
 ### `forge`: write and merge changes on the Git host
 
 #### Connect to GitHub

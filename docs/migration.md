@@ -28,3 +28,11 @@ The module is below 1.0, so v0.14.0 renames and removes without deprecated copie
 For `Target.Kustomization`, read `Controller.Prunes` for the pruning policy and `Controller.Object.GetName()` / `GetNamespace()` for the applying object's identity. Only callers needing Flux-specific fields need `flux.KustomizationOf`.
 
 The `forge`, `target`, and `provenance` names describe this library's GitOps model; they are not MCP or OAuth protocol types. `forge.OpenOne` detects competing pull requests but does not provide an atomic uniqueness guarantee.
+
+### New in v0.14
+
+- `commit.Committer` (`commit.New`, `Commit`) replaces each manager's own locate, dry-run, plan and open sequence; see the [development guide](development.md#commit-commit-a-change-to-live-objects).
+- `target.ErrControllerGone` (an `ErrUnconfirmed`), `target.ErrNotPruned` and `target.ErrRendered` (each an `ErrNotApplied`): labels naming a Kustomization that does not exist were `ErrUnconfirmed` and still match it.
+- `layout.Build` reports a removal of a file the base does not carry as `layout.Missing` in `Plan.Files`; code that reads every file as a change skips it.
+- `forge.Change.Added`, filled by `layout.Plan.Change`: `forge.Open` refuses an added file the cut branch carries with `forge.ErrFileExists`, and then needs a remote that implements `forge.Reader` and `forge.HeadReader`.
+- `forge.Linker`, `layout.DefiningFiles`, `layout.Directory.FileOf`, `layout.OwnFile`, `flux.LabelHelmReleaseName` and `LabelHelmReleaseNamespace`.
