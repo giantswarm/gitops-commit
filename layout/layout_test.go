@@ -283,6 +283,7 @@ func TestWithResources(t *testing.T) {
 		"null list":     {"kind: Kustomization\nresources:\n", "kind: Kustomization\nresources:\n  - a.yaml\n"},
 		"kept keys":     {"# head\nkind: Kustomization\nnamespace: org-acme # ns\nresources: [a.yaml]\n", "# head\nkind: Kustomization\nnamespace: org-acme # ns\nresources: [a.yaml]\n"},
 		"flow list":     {"kind: Kustomization\nnamespace: org-acme # ns\nresources: [b.yaml]\n", "kind: Kustomization\nnamespace: org-acme # ns\nresources: [a.yaml]\n"},
+		"repeated key":  {"kind: Kustomization\nresources: [b.yaml]\nresources: [c.yaml]\n", "kind: Kustomization\nresources: [b.yaml]\nresources: [a.yaml]\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var in []byte
