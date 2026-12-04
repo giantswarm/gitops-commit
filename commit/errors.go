@@ -115,7 +115,7 @@ func fromForge(err error) error {
 		e.PullRequest = conflict.Existing
 		return e
 	case errors.Is(err, forge.ErrFileExists):
-		return refuse(metav1.StatusReasonAlreadyExists, http.StatusConflict, err, "%v: it landed since the change was composed; nothing was committed", err)
+		return refuse(metav1.StatusReasonAlreadyExists, http.StatusConflict, err, "%v: it landed since the change was composed; nothing was written", err)
 	}
 	return err
 }

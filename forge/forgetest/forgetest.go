@@ -131,10 +131,10 @@ func (f *Remote) SetChecks(pr forge.PullRequest, state forge.CheckState) {
 	}
 }
 
-// CreateBranch implements Remote: a new branch starts at base's head; an
-// existing one that lacks base's head takes a merge commit with base's
-// changes since their common ancestor, or ErrStaleBranch when a path changed
-// on both sides differently.
+// CreateBranch implements Remote: a new branch starts at base's head, or at
+// base when it is a commit the Remote holds; an existing one that lacks that
+// commit takes a merge commit with base's changes since their common
+// ancestor, or ErrStaleBranch when a path changed on both sides differently.
 func (f *Remote) CreateBranch(_ context.Context, repo forge.Repository, branch, base string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -147,9 +147,9 @@ func (f *Remote) CreateBranch(_ context.Context, repo forge.Repository, branch, 
 // createBranch is CreateBranch with its errors named for op. The caller
 // holds the lock.
 func (f *Remote) createBranch(op string, repo forge.Repository, branch, base string) error {
-	baseSHA, ok := f.heads[key(repo, base)]
-	if !ok {
-		return fmt.Errorf("%s: %s has no branch %q", op, repo, base)
+	baseSHA, err := f.resolve(op, repo, base)
+	if err != nil {
+		return err
 	}
 	head, exists := f.heads[key(repo, branch)]
 	if !exists {

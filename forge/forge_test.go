@@ -1,6 +1,7 @@
 package forge_test
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -370,36 +371,59 @@ func TestNoSecretValueInErrorsOrLogs(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesAnAddedFileTheCutBranchCarries(t *testing.T) {
+// landing lands a file on the base right before the branch is cut, after
+// Open read the base.
+type landing struct {
+	*forgetest.Remote
+	file string
+}
+
+func (l *landing) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
+	files := map[string][]byte{l.file: []byte("landed meanwhile")}
+	for p, c := range l.Files(repo, mainBranch) {
+		files[p] = c
+	}
+	l.AddBranch(repo, mainBranch, files)
+	return l.Remote.CreateBranch(ctx, repo, branch, base)
+}
+
+func TestOpenChecksTheAddedFilesOnTheCommitItCutsTheBranchFrom(t *testing.T) {
 	added := "a/new.yaml"
 	loc := location(t, repoA, mainBranch, "a")
 	change := forge.Change{Location: loc, Files: map[string][]byte{added: []byte("new")}, Added: []string{added}}
 	req := forge.Request{Branch: "agent-manager/create-new", Title: "Create new"}
 
-	f := forgetest.NewRemote()
-	f.AddBranch(repoA, mainBranch, map[string][]byte{added: []byte("landed meanwhile")})
-	_, err := forge.Open(t.Context(), f, req, []forge.Change{change})
-	require.ErrorIs(t, err, forge.ErrFileExists)
-	require.Empty(t, f.Commits(repoA, req.Branch))
-	require.Empty(t, f.PullRequests())
-
-	f = forgetest.NewRemote()
-	f.AddBranch(repoA, mainBranch, nil)
-	f.AddBranch(repoA, req.Branch, map[string][]byte{added: []byte("on the reused branch")})
-	_, err = forge.Open(t.Context(), f, req, []forge.Change{change})
-	require.ErrorIs(t, err, forge.ErrFileExists)
-
-	f = forgetest.NewRemote()
-	f.AddBranch(repoA, mainBranch, nil)
-	prs, err := forge.Open(t.Context(), f, req, []forge.Change{change})
-	require.NoError(t, err)
-	require.Len(t, prs, 1)
-	require.Equal(t, []byte("new"), f.Files(repoA, req.Branch)[added])
-
-	_, err = forge.Open(t.Context(), f, req, []forge.Change{change})
-	require.NoError(t, err, "the same content on the reused branch is the earlier run's own commit")
-
-	change.Added = []string{"a/elsewhere.yaml"}
-	_, err = forge.Open(t.Context(), f, req, []forge.Change{change})
-	require.ErrorIs(t, err, forge.ErrInvalidRequest)
+	t.Run("a file the base carries with other content refuses, and no branch is left", func(t *testing.T) {
+		f := forgetest.NewRemote()
+		f.AddBranch(repoA, mainBranch, map[string][]byte{added: []byte("landed before")})
+		_, err := forge.Open(t.Context(), f, req, []forge.Change{change})
+		require.ErrorIs(t, err, forge.ErrFileExists)
+		_, err = f.Head(t.Context(), repoA, req.Branch)
+		require.Error(t, err, "the branch was cut")
+		require.Empty(t, f.PullRequests())
+	})
+	t.Run("the same content on the base passes", func(t *testing.T) {
+		f := forgetest.NewRemote()
+		f.AddBranch(repoA, mainBranch, map[string][]byte{added: []byte("new")})
+		_, err := forge.Open(t.Context(), f, req, []forge.Change{change})
+		require.NoError(t, err)
+	})
+	t.Run("a file landing after the check is not on the branch", func(t *testing.T) {
+		f := forgetest.NewRemote()
+		f.AddBranch(repoA, mainBranch, nil)
+		prs, err := forge.Open(t.Context(), &landing{Remote: f, file: "a/other.yaml"}, req, []forge.Change{change})
+		require.NoError(t, err)
+		require.Len(t, prs, 1)
+		files := f.Files(repoA, req.Branch)
+		require.Equal(t, []byte("new"), files[added])
+		require.NotContains(t, files, "a/other.yaml", "the branch was not cut at the commit Open checked")
+	})
+	t.Run("an added path without content is an invalid request", func(t *testing.T) {
+		f := forgetest.NewRemote()
+		f.AddBranch(repoA, mainBranch, nil)
+		bad := change
+		bad.Added = []string{"a/elsewhere.yaml"}
+		_, err := forge.Open(t.Context(), f, req, []forge.Change{bad})
+		require.ErrorIs(t, err, forge.ErrInvalidRequest)
+	})
 }

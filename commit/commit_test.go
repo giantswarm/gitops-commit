@@ -418,10 +418,11 @@ func TestCommitClosesItsPullRequestWhenAnotherOpenedMeanwhile(t *testing.T) {
 }
 
 // landing adds a file to the base after the Committer planned, before
-// OpenOne cuts the branch.
+// OpenOne reads the base, and counts the branches cut.
 type landing struct {
 	*forgetest.Remote
 	file string
+	cuts int
 }
 
 func (l *landing) FindPullRequestsByPrefix(ctx context.Context, repo forge.Repository, prefix string) ([]forge.PullRequest, error) {
@@ -431,9 +432,15 @@ func (l *landing) FindPullRequestsByPrefix(ctx context.Context, repo forge.Repos
 	return l.Remote.FindPullRequestsByPrefix(ctx, repo, prefix)
 }
 
+func (l *landing) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
+	l.cuts++
+	return l.Remote.CreateBranch(ctx, repo, branch, base)
+}
+
 func TestCommitRefusesAFileThatLandedAfterThePlan(t *testing.T) {
 	remote, _ := fixture(t, resolver{}, nil)
-	c := committer(t, resolver{namespaces: map[string]outcome{team: applied()}}, &landing{Remote: remote, file: ownDir + "/web.yaml"}, cluster(""))
+	host := &landing{Remote: remote, file: ownDir + "/web.yaml"}
+	c := committer(t, resolver{namespaces: map[string]outcome{team: applied()}}, host, cluster(""))
 	_, err := c.Commit(t.Context(), commit.Request{Branch: "agent-manager/create-team-web", Title: "Create team/web", Parts: []commit.Part{{
 		Namespace: team,
 		Directory: writer,
@@ -441,6 +448,7 @@ func TestCommitRefusesAFileThatLandedAfterThePlan(t *testing.T) {
 	}}})
 	requireReason(t, err, metav1.StatusReasonAlreadyExists)
 	require.ErrorIs(t, err, forge.ErrFileExists)
+	require.Zero(t, host.cuts, "a branch was cut")
 	require.Empty(t, remote.PullRequests())
 }
 

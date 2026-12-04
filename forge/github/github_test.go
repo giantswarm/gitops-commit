@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/giantswarm/gitops-commit/forge"
 )
 
@@ -787,4 +789,35 @@ func TestCanReadRepository(t *testing.T) {
 	if !errors.As(err, &auth) || auth.Op != forge.OpReadRepository || auth.Write() {
 		t.Errorf("CanReadRepository(acme/refused) = %v, want an AuthError for reading the repository", err)
 	}
+}
+
+func TestGitHubCreateBranchCutsAtACommitSHA(t *testing.T) {
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	mux, gh := server(t)
+	mux.HandleFunc("/api/v3/repos/acme/management-clusters/git/ref/", func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("a commit SHA needs no ref lookup: %s", r.URL.Path)
+	})
+	var created map[string]any
+	createStatus := http.StatusCreated
+	mux.HandleFunc("/api/v3/repos/acme/management-clusters/git/refs", func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(createStatus)
+		writeJSON(t, w, map[string]any{refKey: "refs/heads/feature", objectKey: map[string]any{shaKey: commit}})
+	})
+	var merge map[string]any
+	mux.HandleFunc("/api/v3/repos/acme/management-clusters/merges", func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&merge); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	require.NoError(t, gh.CreateBranch(t.Context(), repoA, featureBranch, commit))
+	require.Equal(t, commit, created[shaKey])
+
+	createStatus = http.StatusUnprocessableEntity
+	require.NoError(t, gh.CreateBranch(t.Context(), repoA, featureBranch, commit))
+	require.Equal(t, commit, merge[headKey])
+	require.Equal(t, "Merge commit '"+commit+"' into feature", merge["commit_message"])
 }

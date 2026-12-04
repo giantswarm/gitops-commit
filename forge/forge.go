@@ -52,10 +52,12 @@ type Change struct {
 	Location provenance.Location
 	Files    map[string][]byte
 	// Added are the paths of Files the change adds: absent from the base
-	// when the files were composed. Open refuses with ErrFileExists when the
-	// branch, once cut from its base, carries one with other content, so a
-	// file that landed on the base since is never overwritten. Open then needs a remote that
-	// implements Reader and HeadReader.
+	// when the files were composed. Open reads the base's head once, refuses
+	// with ErrFileExists before it writes anything when that commit carries
+	// one with other content, and cuts the branch at that commit, so a file
+	// that lands on the base later is a conflict in the pull request, never
+	// overwritten. Open then needs a remote that implements Reader and
+	// HeadReader.
 	Added []string
 }
 
@@ -109,11 +111,12 @@ type Status struct {
 // forgetest.Remote in tests. Every operation acts with the token the Remote
 // was built from.
 type Remote interface {
-	// CreateBranch creates branch from base. A branch that exists is brought
-	// up to date: base is merged into it when it is behind (a merge commit,
-	// history never rewritten), or ErrStaleBranch names the branch and its
-	// open pull request when base does not merge into it. The branch's head
-	// contains base when CreateBranch returns nil.
+	// CreateBranch creates branch from base: a branch name, cut at its head,
+	// or a full commit SHA, cut at that commit. A branch that exists is
+	// brought up to date: base is merged into it when it is behind (a merge
+	// commit, history never rewritten), or ErrStaleBranch names the branch
+	// and its open pull request when base does not merge into it. The
+	// branch's head contains base when CreateBranch returns nil.
 	CreateBranch(ctx context.Context, repo Repository, branch, base string) error
 	// Commit adds one commit with files to branch; a path whose content is
 	// nil is removed.
@@ -308,8 +311,7 @@ var (
 	// ErrFileNotFound: the branch or commit carries no file at the path, or
 	// the commit SHA a read or a list names is not in the repository.
 	ErrFileNotFound = errors.New("no such file")
-	// ErrFileExists: a path a change adds is already on the branch cut from
-	// its base.
+	// ErrFileExists: a path a change adds is already on its base.
 	ErrFileExists = errors.New("an added file is already in the repository")
 )
 
@@ -332,9 +334,10 @@ func (e *AuthError) Unwrap() error { return ErrAuth }
 // caller's title and body. A branch an earlier run left behind is brought up
 // to date with its base first, so files composed from the base's current
 // content never land on a head that lacks it (ErrStaleBranch when the base
-// does not merge in). A path of Change.Added that the branch carries once
-// cut, with other content, refuses the repository's commit with
-// ErrFileExists. Repositories are
+// does not merge in). When a change sets Added, the branch is cut at the
+// base's head as Open read it, and a path of Added that this commit carries
+// with other content refuses the repository with ErrFileExists before
+// anything is written to it. Repositories are
 // handled in name order; on an error the pull requests opened so far are
 // returned with it.
 func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]PullRequest, error) {
@@ -347,10 +350,11 @@ func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]
 	}
 	prs := make([]PullRequest, 0, len(groups))
 	for _, g := range groups {
-		if err := remote.CreateBranch(ctx, g.repo, req.Branch, g.base); err != nil {
+		from, err := cutPoint(ctx, remote, g)
+		if err != nil {
 			return prs, err
 		}
-		if err := absent(ctx, remote, g.repo, req.Branch, g.added, g.files); err != nil {
+		if err := remote.CreateBranch(ctx, g.repo, req.Branch, from); err != nil {
 			return prs, err
 		}
 		if err := remote.Commit(ctx, g.repo, req.Branch, req.Title, g.files); err != nil {
@@ -402,35 +406,36 @@ type group struct {
 	added []string
 }
 
-// absent refuses with ErrFileExists when branch, read at one commit, carries
-// a path of added with other content than files gives it; the same content is
-// an earlier run's commit on a reused branch.
-func absent(ctx context.Context, remote Remote, repo Repository, branch string, added []string, files map[string][]byte) error {
-	if len(added) == 0 {
-		return nil
+// cutPoint returns what g's branch is cut from: its base branch, or, when g
+// adds files, the commit at the base's head once none of them is there with
+// other content than g gives it (ErrFileExists otherwise). The same content
+// is the change landed already.
+func cutPoint(ctx context.Context, remote Remote, g group) (string, error) {
+	if len(g.added) == 0 {
+		return g.base, nil
 	}
 	reader, ok := remote.(interface {
 		Reader
 		HeadReader
 	})
 	if !ok {
-		return errors.New("forge: the remote cannot read the branch to check the added files")
+		return "", errors.New("forge: the remote cannot read the base to check the added files")
 	}
-	sha, err := reader.Head(ctx, repo, branch)
+	sha, err := reader.Head(ctx, g.repo, g.base)
 	if err != nil {
-		return err
+		return "", err
 	}
-	for _, p := range added {
-		content, err := reader.ReadFile(ctx, repo, sha, p)
+	for _, p := range g.added {
+		content, err := reader.ReadFile(ctx, g.repo, sha, p)
 		switch {
-		case err == nil && bytes.Equal(content, files[p]):
+		case err == nil && bytes.Equal(content, g.files[p]):
 		case err == nil:
-			return fmt.Errorf("%w: %s %s on %s", ErrFileExists, repo, p, branch)
+			return "", fmt.Errorf("%w: %s %s on %s at %s", ErrFileExists, g.repo, p, g.base, sha)
 		case !errors.Is(err, ErrFileNotFound):
-			return err
+			return "", err
 		}
 	}
-	return nil
+	return sha, nil
 }
 
 // groupByRepository folds the changes into one commit per repository, in

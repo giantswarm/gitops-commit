@@ -77,8 +77,9 @@ func NewWithClient(hc *http.Client, opts ...Option) (*Remote, error) {
 	return &Remote{gh: gh}, nil
 }
 
-// CreateBranch creates branch at base's head. An existing branch (GitHub
-// answers 422 to the create) is brought up to date with base instead.
+// CreateBranch creates branch at base's head, or at base when it is a
+// commit SHA. An existing branch (GitHub answers 422 to the create) is
+// brought up to date with base instead.
 func (g *Remote) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	return g.createBranch(ctx, forge.OpCreateBranch, repo, branch, base)
 }
@@ -86,13 +87,17 @@ func (g *Remote) CreateBranch(ctx context.Context, repo forge.Repository, branch
 // createBranch is CreateBranch with its errors named for op, the operation
 // that brings the branch into existence or up to date.
 func (g *Remote) createBranch(ctx context.Context, op string, repo forge.Repository, branch, base string) error {
-	baseRef, _, err := g.gh.Git.GetRef(ctx, repo.Owner, repo.Name, headsPrefix+base)
-	if err != nil {
-		return wrap(op, err)
+	sha := base
+	if !remote.IsCommitSHA(base) {
+		baseRef, _, err := g.gh.Git.GetRef(ctx, repo.Owner, repo.Name, headsPrefix+base)
+		if err != nil {
+			return wrap(op, err)
+		}
+		sha = baseRef.GetObject().GetSHA()
 	}
-	_, _, err = g.gh.Git.CreateRef(ctx, repo.Owner, repo.Name, gogithub.CreateRef{
+	_, _, err := g.gh.Git.CreateRef(ctx, repo.Owner, repo.Name, gogithub.CreateRef{
 		Ref: refsHeadPrefix + branch,
-		SHA: baseRef.GetObject().GetSHA(),
+		SHA: sha,
 	})
 	if err == nil {
 		return nil
