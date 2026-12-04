@@ -337,7 +337,7 @@ func (b *builder) read(p string) ([]byte, error) {
 
 // objects decides the written and removed object files.
 func (b *builder) objects(write map[string][]byte, remove []string) error {
-	cfg, err := b.read(SOPSConfigFile)
+	sopsConfiguration, err := b.read(SOPSConfigFile)
 	if err != nil {
 		return err
 	}
@@ -345,8 +345,8 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 	// files; the naming convention still tells them apart.
 	var enc *sopsenc.Encryptor
 	var encErr error
-	if cfg != nil {
-		enc, encErr = sopsenc.New(cfg)
+	if sopsConfiguration != nil {
+		enc, encErr = sopsenc.New(sopsConfiguration)
 	}
 	isSecret := sopsenc.IsSecretFile
 	if enc != nil {
@@ -375,7 +375,7 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 		case old != nil && !b.opts.replace[p]:
 			b.plan.Files = append(b.plan.Files, File{Path: p, Action: Unchanged})
 		case b.opts.encrypted[p]:
-			if err := b.encrypted(cfg, enc, encErr, p, write[p]); err != nil {
+			if err := b.encrypted(sopsConfiguration, enc, encErr, p, write[p]); err != nil {
 				return err
 			}
 		default:
@@ -383,7 +383,7 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 		}
 	}
 	if len(secrets) > 0 {
-		if err := b.encrypt(cfg, enc, encErr, secrets); err != nil {
+		if err := b.encrypt(sopsConfiguration, enc, encErr, secrets); err != nil {
 			return err
 		}
 	}
@@ -408,12 +408,12 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 // encrypt adds the new secret files and replaces the existing ones the
 // caller named, encrypted for the recipients the repository's .sops.yaml
 // names for their paths.
-func (b *builder) encrypt(cfg []byte, enc *sopsenc.Encryptor, encErr error, secrets []sopsenc.File) error {
+func (b *builder) encrypt(sopsConfiguration []byte, enc *sopsenc.Encryptor, encErr error, secrets []sopsenc.File) error {
 	paths := make([]string, len(secrets))
 	for i, f := range secrets {
 		paths[i] = f.Path
 	}
-	if err := b.usableConfig(cfg, encErr, paths); err != nil {
+	if err := b.usableConfig(sopsConfiguration, encErr, paths); err != nil {
 		return err
 	}
 	out, err := enc.Encrypt(secrets, func(string) bool { return false })
@@ -433,9 +433,9 @@ func (b *builder) encrypt(cfg []byte, enc *sopsenc.Encryptor, encErr error, secr
 
 // usableConfig refuses secret files when the repository has no .sops.yaml or
 // one that cannot be used.
-func (b *builder) usableConfig(cfg []byte, encErr error, paths []string) error {
+func (b *builder) usableConfig(sopsConfiguration []byte, encErr error, paths []string) error {
 	switch {
-	case cfg == nil:
+	case sopsConfiguration == nil:
 		return &SecretError{Paths: paths, Reason: b.dir.Repository.String() + " has no " + SOPSConfigFile}
 	case encErr != nil:
 		return &SecretError{Paths: paths, Reason: fmt.Sprintf("its %s cannot be used (%v)", SOPSConfigFile, encErr)}
@@ -445,8 +445,8 @@ func (b *builder) usableConfig(cfg []byte, encErr error, paths []string) error {
 
 // encrypted checks a ready-encrypted secret file against the repository's
 // .sops.yaml and the path, and lands it as given.
-func (b *builder) encrypted(cfg []byte, enc *sopsenc.Encryptor, encErr error, p string, content []byte) error {
-	if err := b.usableConfig(cfg, encErr, []string{p}); err != nil {
+func (b *builder) encrypted(sopsConfiguration []byte, enc *sopsenc.Encryptor, encErr error, p string, content []byte) error {
+	if err := b.usableConfig(sopsConfiguration, encErr, []string{p}); err != nil {
 		return err
 	}
 	secret, err := sopsenc.InspectSecret(content)
