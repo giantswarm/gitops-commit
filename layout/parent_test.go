@@ -22,6 +22,9 @@ const (
 	resourcesAgent     = "resources:\n  - model-manager\n"
 	basesAgent         = "bases:\n  - model-manager\n"
 	basesEmpty         = "bases: []\n"
+	// aliasedResourcesAgent repeats the resources key; the last one, which
+	// Kustomize reads, is an alias of the first.
+	aliasedResourcesAgent = "resources: &listed\n  - apps.yaml\n  - model-manager\nresources: *listed\n"
 )
 
 // The ConfigMaps of the cases: apps.yaml beside the writer's directory, and
@@ -79,10 +82,30 @@ func TestBuildParentListsTheDirectoryAsKustomizeBuildsIt(t *testing.T) {
 			wantBuilt: []string{appsObject, llamaObject, qwenObject},
 		},
 		"an alias is the last resources key, a write keeps a file": {
-			parent:    "resources: &listed\n  - apps.yaml\n  - model-manager\nresources: *listed\n",
+			parent:    aliasedResourcesAgent,
 			agent:     true,
 			write:     map[string][]byte{ownFile: configMap(llamaObject)},
 			wantBuilt: []string{appsObject, llamaObject, qwenObject},
+		},
+		"an alias is the last resources key, the last file goes": {
+			parent:     aliasedResourcesAgent,
+			agent:      true,
+			remove:     []string{plainFile},
+			wantParent: "resources: &listed\n  - apps.yaml\n  - model-manager\n" + resourcesApps,
+			wantBuilt:  []string{appsObject},
+		},
+		"an alias is the last resources key, a create": {
+			parent:     "resources: &listed\n  - apps.yaml\nresources: *listed\n",
+			write:      map[string][]byte{plainFile: configMap(qwenObject)},
+			wantParent: "resources: &listed\n  - apps.yaml\n" + resourcesAppsAgent,
+			wantBuilt:  []string{appsObject, qwenObject},
+		},
+		"an alias entry stays, the last file goes": {
+			parent:     "metadata:\n  name: &a apps.yaml\nresources:\n  - *a # keep\n  - model-manager\n",
+			agent:      true,
+			remove:     []string{plainFile},
+			wantParent: "metadata:\n  name: &a apps.yaml\nresources:\n  - *a # keep\n",
+			wantBuilt:  []string{appsObject},
 		},
 		"resources and bases list it, the last file goes": {
 			parent:     resourcesAppsAgent + basesAgent,
