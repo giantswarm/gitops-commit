@@ -70,7 +70,7 @@ func TestCommitOnAnotherClusterGoesThroughItsKubeconfigSecret(t *testing.T) {
 			require.NoError(t, err)
 			live := configMap(settings, nil)
 			live.SetLabels(map[string]string{flux.LabelName: tc.kustomization, flux.LabelNamespace: fluxNamespace})
-			result, err := c.Commit(t.Context(), commit.Request{BranchPrefix: objectBranch, Title: title, Parts: []commit.Part{{
+			result, err := c.Commit(t.Context(), commit.Request{BranchPrefix: branchPrefix, Title: title, Parts: []commit.Part{{
 				Object:    live,
 				Directory: writer,
 				Change:    manifest.Change{Apply: []*unstructured.Unstructured{configMap(settings, map[string]any{mode: "new"})}},

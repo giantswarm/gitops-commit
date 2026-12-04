@@ -1,11 +1,11 @@
-// Package commit lands Kubernetes object changes in the GitOps
-// repository that applies them, as a pull request with the caller's identity.
+// Package commit plans Kubernetes object changes and opens pull requests in
+// their GitOps repositories with the caller's identity.
 //
 // A Committer resolves where each object's file lives (target.Resolver), asks
 // the cluster whether it accepts the change from the caller (dryrun.Check),
 // renders and plans the files in the writer's directory (layout), and opens
-// one pull request per object (forge.OpenOne). Domain refusals are *Error;
-// transport and resolver failures preserve their causes.
+// a pull request after checking for branch-prefix conflicts (forge.OpenOne).
+// Refusals are *Error; transport and resolver failures preserve their causes.
 package commit
 
 import (
@@ -29,8 +29,7 @@ import (
 	"github.com/giantswarm/gitops-commit/target"
 )
 
-// Forge is the Git host as a Committer uses it: github.Remote and
-// forgetest.Remote implement it.
+// Forge is the Git host used to read, plan and open a pull request.
 type Forge interface {
 	forge.OneRemote
 	forge.Reader
@@ -38,7 +37,7 @@ type Forge interface {
 	forge.RepositoryAccess
 }
 
-// Config is what a Committer acts with.
+// Config supplies a Committer's clients, resolver and apply field manager.
 //
 // Cluster and Forge must act as the same caller: the dry run proves that the
 // cluster accepts the change from the identity Cluster carries, and says
@@ -70,8 +69,7 @@ func New(config Config) (*Committer, error) {
 	return &Committer{config: config}, nil
 }
 
-// Part is the change to one object, or to new objects in one namespace, in
-// the writer's directory of the location that applies it.
+// Part groups manifest changes under one resolved target and writer directory.
 type Part struct {
 	// Object is the live object the part changes, read from the cluster:
 	// its file is where the commit goes. Namespace is set instead for new
@@ -95,13 +93,12 @@ type Part struct {
 	FileName func(*unstructured.Unstructured) string
 }
 
-// Request is one commit: its parts, which land in one repository and
-// branch, and its pull request.
+// Request groups parts for one pull request against one repository and branch.
 type Request struct {
 	Parts []Part
-	// BranchPrefix identifies the object the pull request is about, as
-	// forge.OpenOne takes it: a stable branch-name prefix without
-	// underscores. The object gets one open pull request at a time.
+	// BranchPrefix is the stable branch-name prefix without underscores used
+	// to find competing pull requests. Requests that must not overlap must
+	// use the same prefix.
 	BranchPrefix string
 	Title        string
 	Body         string
@@ -110,12 +107,13 @@ type Request struct {
 	DryRun bool
 }
 
-// Result is what Commit decided and opened.
+// Result contains the planned files and any pull request opened or found.
 type Result struct {
 	// Parts are the request's parts in order.
 	Parts []PartResult
-	// PullRequest is the opened pull request; zero on a dry run and when no
-	// part changes a file.
+	// PullRequest is the opened or existing pull request; zero on a dry run
+	// and when no part changes a file. After a competing creation, it is this
+	// call's pull request; Error.PullRequest identifies the older competitor.
 	PullRequest forge.PullRequest
 }
 
@@ -164,7 +162,7 @@ func (c *Committer) Commit(ctx context.Context, request Request) (Result, error)
 		return Result{}, fromForge(err)
 	}
 	if !readable {
-		return Result{}, refuse(ReasonRepositoryUnreachable, http.StatusPreconditionFailed, nil, "the caller's identity cannot read repository %s on the Git host", location.Repository)
+		return Result{}, refuse(ReasonRepositoryUnreadable, http.StatusPreconditionFailed, nil, "the caller's identity cannot read repository %s on the Git host", location.Repository)
 	}
 	baseSHA, err := c.config.Forge.Head(ctx, location.Repository, location.Branch)
 	if err != nil {
@@ -217,8 +215,6 @@ func validate(request Request) error {
 	return nil
 }
 
-// locate returns where part goes: the resolved target, or the named location
-// when nothing applies part's object or namespace from a file.
 func (c *Committer) locate(ctx context.Context, part Part) (target.Target, error) {
 	what := "namespace " + part.Namespace
 	var found target.Target
@@ -252,8 +248,6 @@ func (c *Committer) locate(ctx context.Context, part Part) (target.Target, error
 	return target.Target{Location: part.Location}, nil
 }
 
-// plan renders part in the writer's directory of resolvedTarget and refuses a plan that
-// changes what the writer does not own.
 func (c *Committer) plan(ctx context.Context, part Part, resolvedTarget target.Target, baseSHA string) (*layout.Plan, error) {
 	dir := layout.Directory{Location: resolvedTarget.Location, Name: part.Directory}
 	write, remove, err := layout.ObjectFiles(dir, part.Change, part.FileName)
@@ -298,8 +292,6 @@ func (c *Committer) plan(ctx context.Context, part Part, resolvedTarget target.T
 	return plan, nil
 }
 
-// missing is the refusal of a removal of object's file, which the base does not
-// carry: why object is on the cluster all the same.
 func (c *Committer) missing(ctx context.Context, object *unstructured.Unstructured, resolvedTarget target.Target, file string) error {
 	found, err := c.config.Resolver.ForObject(ctx, object)
 	switch {
@@ -315,14 +307,13 @@ func (c *Committer) missing(ctx context.Context, object *unstructured.Unstructur
 	return err
 }
 
-// checkObjectFile refuses to rewrite or remove file unless it holds object alone.
 func (c *Committer) checkObjectFile(ctx context.Context, location provenance.Location, baseSHA, file string, object *unstructured.Unstructured) error {
 	content, err := c.config.Forge.ReadFile(ctx, location.Repository, baseSHA, file)
 	if err != nil {
 		return fromForge(err)
 	}
 	if err := layout.CheckObjectFile(content, object); err != nil {
-		return refuse(ReasonOutsideDirectory, http.StatusConflict, err, "%s on %s: %v: use a file that explicitly defines only this object", file, where(location), err)
+		return refuse(ReasonObjectFileMismatch, http.StatusConflict, err, "%s on %s: %v: use a file that explicitly defines only this object", file, where(location), err)
 	}
 	return nil
 }
@@ -336,8 +327,6 @@ func (r revisionReader) ReadFile(ctx context.Context, repository provenance.Repo
 	return r.Reader.ReadFile(ctx, repository, r.revision, file)
 }
 
-// disjoint is the changes of the parts that change a file, refusing a path
-// two parts change: written by one and removed by another, or written twice.
 func disjoint(parts []PartResult) ([]forge.Change, error) {
 	owner := map[string]int{}
 	var changes []forge.Change
@@ -358,7 +347,7 @@ func disjoint(parts []PartResult) ([]forge.Change, error) {
 }
 
 func appliedElsewhere(object *unstructured.Unstructured, resolvedTarget target.Target, file string) *Error {
-	return refuse(ReasonOutsideDirectory, http.StatusConflict, nil, "%s is applied from %s by %s, but not from %s: change it in the file that defines it", describe.Object(object), where(resolvedTarget.Location), controller(resolvedTarget), file)
+	return refuse(ReasonObjectFileMismatch, http.StatusConflict, nil, "%s is applied from %s by %s, but not from %s: change it in the file that defines it", describe.Object(object), where(resolvedTarget.Location), controller(resolvedTarget), file)
 }
 
 func controller(resolvedTarget target.Target) string {

@@ -67,9 +67,8 @@ type Controller struct {
 	// Object is the controller object as the resolver read it from the
 	// cluster.
 	Object *unstructured.Unstructured
-	// Prunes reports whether the controller deletes the objects whose files
-	// leave the location. A change prunes nothing through a controller that
-	// does not.
+	// Prunes reports whether pruning is enabled for the controller.
+	// Per-object policies may still retain objects.
 	Prunes bool
 	// Transforms reports controller configuration that can change manifest
 	// content or identity before apply. A direct-object dry run cannot

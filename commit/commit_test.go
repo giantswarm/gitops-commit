@@ -2,6 +2,7 @@ package commit_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ const (
 	ownDir       = appsDir + "/" + writer
 	settingsFile = ownDir + "/settings.yaml"
 	ownKust      = ownDir + "/kustomization.yaml"
-	objectBranch = "agent-manager/update-team-settings"
+	branchPrefix = "agent-manager/update-team-settings"
 	title        = "Update team/settings"
 	apiVersion   = "apiVersion"
 	kind         = "kind"
@@ -61,7 +62,6 @@ func settingsYAML(value string) string {
 	return "apiVersion: v1\ndata:\n  mode: " + value + "\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: team\n"
 }
 
-// kustomization is the Flux Kustomization flux-system/apps that prunes.
 func kustomization() *unstructured.Unstructured {
 	ks := &unstructured.Unstructured{Object: map[string]any{apiVersion: "kustomize.toolkit.fluxcd.io/v1", kind: "Kustomization"}}
 	ks.SetNamespace("flux-system")
@@ -69,7 +69,6 @@ func kustomization() *unstructured.Unstructured {
 	return ks
 }
 
-// resolver answers from fixed outcomes, by object name or namespace.
 type resolver struct {
 	objects    map[string]outcome
 	namespaces map[string]outcome
@@ -106,8 +105,6 @@ func mapper() meta.RESTMapper {
 	return m
 }
 
-// cluster accepts every dry run; refuse, when set, refuses the object of that
-// name for the caller.
 func cluster(refuse string) *dynamicfake.FakeDynamicClient {
 	c := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	answer := func(action clienttesting.Action) (bool, runtime.Object, error) {
@@ -128,9 +125,6 @@ func cluster(refuse string) *dynamicfake.FakeDynamicClient {
 	return c
 }
 
-// fixture is a Git host whose base carries the writer's directory with
-// team/settings in it, and a Committer on it that resolves team/settings to
-// that directory.
 func fixture(t *testing.T, r resolver, files map[string]string) (*forgetest.Remote, *commit.Committer) {
 	t.Helper()
 	remote := forgetest.NewRemote()
@@ -158,7 +152,7 @@ func committer(t *testing.T, r resolver, f commit.Forge, c *dynamicfake.FakeDyna
 
 func edit(value string) commit.Request {
 	return commit.Request{
-		BranchPrefix: objectBranch,
+		BranchPrefix: branchPrefix,
 		Title:        title,
 		Parts: []commit.Part{{
 			Object:    configMap(settings, nil),
@@ -170,7 +164,7 @@ func edit(value string) commit.Request {
 
 func remove(name string) commit.Request {
 	return commit.Request{
-		BranchPrefix: objectBranch,
+		BranchPrefix: branchPrefix,
 		Title:        title,
 		Parts: []commit.Part{{
 			Object:    configMap(name, nil),
@@ -180,8 +174,6 @@ func remove(name string) commit.Request {
 	}
 }
 
-// requireReason requires err to be a *commit.Error with reason, and returns
-// a copy of it.
 func requireReason(t *testing.T, err error, reason metav1.StatusReason) commit.Error {
 	t.Helper()
 	var refusal *commit.Error
@@ -194,7 +186,7 @@ func TestCommitOpensOnePullRequestForAnEdit(t *testing.T) {
 	remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
 	result, err := c.Commit(t.Context(), edit("new"))
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(result.PullRequest.Head, objectBranch+"_"), result.PullRequest.Head)
+	require.True(t, strings.HasPrefix(result.PullRequest.Head, branchPrefix+"_"), result.PullRequest.Head)
 	require.Equal(t, apps, result.Parts[0].Target.Location)
 	require.Equal(t, []layout.File{{Path: ownKust, Action: layout.Unchanged}, {Path: settingsFile, Action: layout.Update, Content: []byte(settingsYAML("new"))}}, result.Parts[0].Plan.Files)
 	require.Equal(t, settingsYAML("new"), string(remote.Files(fleet, result.PullRequest.Head)[settingsFile]))
@@ -268,14 +260,25 @@ func TestCommitNewObjectsGoWhereTheirNamespaceIsApplied(t *testing.T) {
 	require.Contains(t, remote.Files(fleet, result.PullRequest.Head), ownDir+"/web.yaml")
 }
 
-func TestCommitRefusesAnUnreachableRepositoryEvenOnADryRun(t *testing.T) {
+func TestCommitRefusesAnUnreadableRepositoryEvenOnADryRun(t *testing.T) {
 	remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
 	remote.UnreadableRepositories = []forge.Repository{fleet}
 	request := edit("new")
 	request.DryRun = true
 	_, err := c.Commit(t.Context(), request)
-	refusal := requireReason(t, err, commit.ReasonRepositoryUnreachable)
+	refusal := requireReason(t, err, commit.ReasonRepositoryUnreadable)
 	require.EqualValues(t, http.StatusPreconditionFailed, refusal.Status().Code)
+}
+
+func TestCommitPreservesRepositoryReadFailures(t *testing.T) {
+	remote, committer := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
+	readErr := errors.New("repository read unavailable")
+	remote.Fail[forge.OpReadRepository] = readErr
+	_, err := committer.Commit(t.Context(), edit("new"))
+	require.ErrorIs(t, err, readErr)
+	var refusal *commit.Error
+	require.False(t, errors.As(err, &refusal))
+	require.Empty(t, remote.PullRequests())
 }
 
 func TestCommitPassesOnTheClustersRefusal(t *testing.T) {
@@ -292,7 +295,7 @@ func TestCommitRefusesAnEditOfAnObjectAppliedFromAnotherFile(t *testing.T) {
 	gone := map[string]string{settingsFile: "", ownKust: ""}
 	_, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, gone)
 	_, err := c.Commit(t.Context(), edit("new"))
-	requireReason(t, err, commit.ReasonOutsideDirectory)
+	requireReason(t, err, commit.ReasonObjectFileMismatch)
 
 	remote, c := fixture(t, resolver{}, gone)
 	request := edit("new")
@@ -308,7 +311,7 @@ func TestCommitRefusesARemovalOfAFileThatIsNotThere(t *testing.T) {
 		resolved outcome
 		reason   metav1.StatusReason
 	}{
-		{name: "an object applied from another file", resolved: applied(), reason: commit.ReasonOutsideDirectory},
+		{name: "an object applied from another file", resolved: applied(), reason: commit.ReasonObjectFileMismatch},
 		{name: "an object its controller keeps", resolved: outcome{err: target.ErrNotPruned}, reason: commit.ReasonKeptByController},
 		{name: "an object written on the cluster", resolved: outcome{err: target.ErrNotApplied}, reason: commit.ReasonNotGitOpsApplied},
 	} {
@@ -329,7 +332,7 @@ func TestCommitRefusesAFileThatHoldsMoreThanTheObject(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, shared)
 			_, err := c.Commit(t.Context(), request)
-			requireReason(t, err, commit.ReasonOutsideDirectory)
+			requireReason(t, err, commit.ReasonObjectFileMismatch)
 			require.ErrorIs(t, err, layout.ErrObjectFileMismatch)
 			require.Empty(t, remote.PullRequests())
 		})
@@ -343,7 +346,7 @@ func TestCommitRefusesAnUnresolvedFileIdentity(t *testing.T) {
 				settingsFile: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ${OTHER_NAME}\n  namespace: team\n",
 			})
 			_, err := committer.Commit(t.Context(), request)
-			requireReason(t, err, commit.ReasonOutsideDirectory)
+			requireReason(t, err, commit.ReasonObjectFileMismatch)
 			require.ErrorIs(t, err, layout.ErrObjectFileMismatch)
 			require.Empty(t, remote.PullRequests())
 		})
@@ -394,7 +397,7 @@ func TestCommitCreateRefusesAnExistingFile(t *testing.T) {
 	}
 }
 
-func TestCommitOpensOnePullRequestPerObject(t *testing.T) {
+func TestCommitChecksForPullRequestsWithTheSameBranchPrefix(t *testing.T) {
 	remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
 	first, err := c.Commit(t.Context(), edit("new"))
 	require.NoError(t, err)
@@ -433,6 +436,22 @@ func TestCommitClosesItsPullRequestWhenAnotherOpenedMeanwhile(t *testing.T) {
 	require.Equal(t, 1, refusal.PullRequest.Number)
 	require.Equal(t, 2, result.PullRequest.Number)
 	require.True(t, remote.PullRequests()[1].Closed)
+}
+
+func TestCommitReportsFailedPullRequestClosure(t *testing.T) {
+	remote, _ := fixture(t, resolver{}, nil)
+	closeErr := errors.New("close unavailable")
+	remote.Fail[forge.OpClose] = closeErr
+	committer := committer(t, resolver{objects: map[string]outcome{settings: applied()}}, &racing{Remote: remote}, cluster(""))
+	result, err := committer.Commit(t.Context(), edit("new"))
+	refusal := requireReason(t, err, commit.ReasonPullRequestCloseFailed)
+	require.Equal(t, 1, refusal.PullRequest.Number)
+	require.Equal(t, 2, result.PullRequest.Number)
+	require.False(t, remote.PullRequests()[1].Closed)
+	require.Contains(t, refusal.Error(), "could not be confirmed closed")
+	var conflict *forge.PullRequestConflictError
+	require.ErrorAs(t, err, &conflict)
+	require.ErrorIs(t, conflict.CleanupErr, closeErr)
 }
 
 // landing adds a file to the base after the Committer planned, before

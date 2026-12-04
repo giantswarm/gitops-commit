@@ -21,8 +21,8 @@ type OneRemote interface {
 	PrefixFinder
 }
 
-// ErrPullRequestOpen indicates that an object already has an open pull request.
-var ErrPullRequestOpen = errors.New("the object already has an open pull request")
+// ErrPullRequestOpen indicates an open pull request for the branch prefix.
+var ErrPullRequestOpen = errors.New("the branch prefix already has an open pull request")
 
 // PullRequestConflictError identifies the existing pull request and any newly
 // created competitor. CleanupErr is nonnil if closing the competitor failed.
@@ -43,42 +43,42 @@ func (e *PullRequestConflictError) Unwrap() error { return ErrPullRequestOpen }
 
 const branchSeparator = "_"
 
-// OpenOne opens a pull request only when object has no open pull request in
-// the repository. object is a stable branch-name prefix without underscores;
-// request.Branch is ignored. Rendered files are never joined into an existing
-// pull request because their source revision may differ from its head.
+// OpenOne checks for open pull requests using branchPrefix before opening one
+// on a branch with a unique suffix. branchPrefix must be stable and contain no
+// underscores; request.Branch is ignored. Rendered files are never joined into
+// an existing pull request because their source revision may differ from its head.
 //
 // The lookup and creation are not atomic. A second lookup detects competing
 // creates and closes this call's pull request when an older one exists.
 // Lookup failure after creation returns the created handle with an error so
 // the caller can recover without blindly opening another pull request.
-func OpenOne(ctx context.Context, remote OneRemote, object string, request Request, changes []Change) (PullRequest, error) {
-	if object == "" || strings.Contains(object, branchSeparator) || request.Title == "" || len(changes) == 0 {
+func OpenOne(ctx context.Context, remote OneRemote, branchPrefix string, request Request, changes []Change) (PullRequest, error) {
+	if branchPrefix == "" || strings.Contains(branchPrefix, branchSeparator) || request.Title == "" || len(changes) == 0 {
 		return PullRequest{}, ErrInvalidRequest
 	}
 	location := changes[0].Location
 	for _, change := range changes {
 		if change.Location.Repository != location.Repository {
-			return PullRequest{}, fmt.Errorf("%w: one object cannot span repositories", ErrInvalidRequest)
+			return PullRequest{}, fmt.Errorf("%w: one pull request cannot span repositories", ErrInvalidRequest)
 		}
 		if change.Location.Branch != location.Branch {
 			return PullRequest{}, ErrConflictingBase
 		}
 	}
-	open, err := objectPullRequests(ctx, remote, location.Repository, object)
+	open, err := pullRequestsForPrefix(ctx, remote, location.Repository, branchPrefix)
 	if err != nil {
 		return PullRequest{}, err
 	}
 	if len(open) > 0 {
 		return open[0], &PullRequestConflictError{Existing: open[0]}
 	}
-	request.Branch = object + branchSeparator + rand.Text()
+	request.Branch = branchPrefix + branchSeparator + rand.Text()
 	created, err := Open(ctx, remote, request, changes)
 	if err != nil {
 		return PullRequest{}, err
 	}
 	own := created[0]
-	open, err = objectPullRequests(ctx, remote, location.Repository, object)
+	open, err = pullRequestsForPrefix(ctx, remote, location.Repository, branchPrefix)
 	if err != nil {
 		return own, fmt.Errorf("verify open pull requests after creating %s: %w", own.URL, err)
 	}
@@ -91,12 +91,12 @@ func OpenOne(ctx context.Context, remote OneRemote, object string, request Reque
 	return own, nil
 }
 
-func objectPullRequests(ctx context.Context, remote OneRemote, repository Repository, object string) ([]PullRequest, error) {
-	open, err := remote.FindPullRequestsByPrefix(ctx, repository, object+branchSeparator)
+func pullRequestsForPrefix(ctx context.Context, remote OneRemote, repository Repository, branchPrefix string) ([]PullRequest, error) {
+	open, err := remote.FindPullRequestsByPrefix(ctx, repository, branchPrefix+branchSeparator)
 	if err != nil {
 		return nil, err
 	}
-	named, found, err := remote.FindPullRequest(ctx, repository, object)
+	named, found, err := remote.FindPullRequest(ctx, repository, branchPrefix)
 	if err != nil {
 		return nil, err
 	}
