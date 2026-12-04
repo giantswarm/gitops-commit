@@ -77,8 +77,9 @@ func NewWithClient(hc *http.Client, opts ...Option) (*Remote, error) {
 	return &Remote{gh: gh}, nil
 }
 
-// CreateBranch creates branch at base's head. An existing branch (GitHub
-// answers 422 to the create) is brought up to date with base instead.
+// CreateBranch creates branch at base's head, or at base when it is a
+// commit SHA. An existing branch (GitHub answers 422 to the create) is
+// brought up to date with base instead.
 func (g *Remote) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
 	return g.createBranch(ctx, forge.OpCreateBranch, repo, branch, base)
 }
@@ -86,13 +87,17 @@ func (g *Remote) CreateBranch(ctx context.Context, repo forge.Repository, branch
 // createBranch is CreateBranch with its errors named for op, the operation
 // that brings the branch into existence or up to date.
 func (g *Remote) createBranch(ctx context.Context, op string, repo forge.Repository, branch, base string) error {
-	baseRef, _, err := g.gh.Git.GetRef(ctx, repo.Owner, repo.Name, headsPrefix+base)
-	if err != nil {
-		return wrap(op, err)
+	sha := base
+	if !remote.IsCommitSHA(base) {
+		baseRef, _, err := g.gh.Git.GetRef(ctx, repo.Owner, repo.Name, headsPrefix+base)
+		if err != nil {
+			return wrap(op, err)
+		}
+		sha = baseRef.GetObject().GetSHA()
 	}
-	_, _, err = g.gh.Git.CreateRef(ctx, repo.Owner, repo.Name, gogithub.CreateRef{
+	_, _, err := g.gh.Git.CreateRef(ctx, repo.Owner, repo.Name, gogithub.CreateRef{
 		Ref: refsHeadPrefix + branch,
-		SHA: baseRef.GetObject().GetSHA(),
+		SHA: sha,
 	})
 	if err == nil {
 		return nil
@@ -802,6 +807,40 @@ func (g *Remote) Approve(ctx context.Context, pr forge.PullRequest, body string)
 		return wrap(forge.OpApprove, err)
 	}
 	return nil
+}
+
+// CommitURL implements forge.Linker.
+func (g *Remote) CommitURL(repo forge.Repository, sha string) string {
+	return g.webURL(repo.Owner, repo.Name, "commit", sha)
+}
+
+// FileURL implements forge.Linker.
+func (g *Remote) FileURL(repo forge.Repository, ref, path string) string {
+	return g.webURL(append([]string{repo.Owner, repo.Name, "blob", ref}, strings.Split(path, "/")...)...)
+}
+
+// webURL is the web page at the escaped segments: github.com for
+// api.github.com, the host without /api/v3/ for a GitHub Enterprise Server,
+// and the host without its api. label for GitHub Enterprise Cloud with data
+// residency.
+func (g *Remote) webURL(segments ...string) string {
+	web, err := url.Parse(g.gh.BaseURL())
+	if err != nil {
+		return ""
+	}
+	switch {
+	case web.Host == "api.github.com":
+		web.Host = "github.com"
+	case strings.HasSuffix(web.Path, "/api/v3/"):
+		web.Path = strings.TrimSuffix(web.Path, "api/v3/")
+	case strings.HasPrefix(web.Host, "api."):
+		web.Host = strings.TrimPrefix(web.Host, "api.")
+	}
+	escaped := make([]string, len(segments))
+	for i, s := range segments {
+		escaped[i] = url.PathEscape(s)
+	}
+	return strings.TrimSuffix(web.String(), "/") + "/" + strings.Join(escaped, "/")
 }
 
 // CanReadRepository implements forge.RepositoryAccess with GET /repos/{owner}/{repo}: 404 is

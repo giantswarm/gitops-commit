@@ -47,6 +47,9 @@ const (
 	Update    Action = "update"
 	Remove    Action = "remove"
 	Unchanged Action = "unchanged"
+	// Missing is a removal of a file the base does not carry: reported,
+	// nothing changed.
+	Missing Action = "missing"
 )
 
 // Directory is a writer's directory: Name under the directory of Location,
@@ -108,9 +111,16 @@ type Plan struct {
 func (p *Plan) Changed() bool { return len(p.changes) > 0 }
 
 // Change is the plan as forge.Open takes it: the written files with their
-// content, the removed ones nil.
+// content, the removed ones nil, and the added ones in Added, so that a file
+// that landed on the base since Build read it is not overwritten.
 func (p *Plan) Change() forge.Change {
-	return forge.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes)}
+	var added []string
+	for _, f := range p.Files {
+		if f.Action == Add {
+			added = append(added, f.Path)
+		}
+	}
+	return forge.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes), Added: added}
 }
 
 // SecretError refuses secret files the repository cannot take encrypted:
@@ -130,8 +140,19 @@ func (e *SecretError) Error() string {
 type Option func(*options)
 
 type options struct {
-	replace   map[string]bool
-	encrypted map[string]bool
+	replace      map[string]bool
+	encrypted    map[string]bool
+	noTransforms bool
+}
+
+// ErrUnsupportedKustomization refuses settings outside the resource-only
+// Kustomization subset supported by direct-object authorization.
+var ErrUnsupportedKustomization = errors.New("Kustomization settings are unsupported for direct-object authorization")
+
+// WithoutTransformations requires both the writer's and parent's
+// Kustomization to contain only resource entries and document metadata.
+func WithoutTransformations() Option {
+	return func(options *options) { options.noTransforms = true }
 }
 
 // ErrEncryptedFile refuses a ready-encrypted file that does not fit its
@@ -202,7 +223,8 @@ func ReplaceSecrets(paths ...string) Option {
 
 // Build decides a write in dir against the base branch: write are the files
 // to land by path, remove the paths to take away (a path the base does not
-// carry is no change); every path lies inside the directory. A plain file is
+// carry is no change, reported as Missing); every path lies inside the
+// directory. A plain file is
 // added, updated or unchanged; a new secret file is encrypted for the
 // recipients of the repository's .sops.yaml, one that exists is left as it
 // is unless ReplaceSecrets names it. The directory's kustomization file
@@ -218,6 +240,11 @@ func Build(ctx context.Context, r forge.Reader, dir Directory, write map[string]
 	}
 	for _, opt := range opts {
 		opt(&b.opts)
+	}
+	if b.opts.noTransforms {
+		if err := b.checkTransformations(); err != nil {
+			return nil, err
+		}
 	}
 	for p := range b.opts.replace {
 		if _, ok := write[p]; !ok {
@@ -267,6 +294,9 @@ type builder struct {
 	base map[string][]byte
 	plan *Plan
 	opts options
+	// missing are the removed paths the base does not carry, kept out of
+	// plan.Files until done so that they change no kustomization file.
+	missing []File
 }
 
 // directory decides the object files and the directory's own
@@ -281,8 +311,10 @@ func (b *builder) directory(write map[string][]byte, remove []string) (emptied b
 	return b.kustomization()
 }
 
-// done is the plan with its files sorted by path.
+// done is the plan with its files, the missing removals included, sorted by
+// path.
 func (b *builder) done() *Plan {
+	b.plan.Files = append(b.plan.Files, b.missing...)
 	slices.SortFunc(b.plan.Files, func(x, y File) int { return strings.Compare(x.Path, y.Path) })
 	return b.plan
 }
@@ -363,10 +395,12 @@ func (b *builder) objects(write map[string][]byte, remove []string) error {
 		if err != nil {
 			return err
 		}
-		if old != nil {
-			b.plan.changes[p] = nil
-			b.plan.Files = append(b.plan.Files, File{Path: p, Action: Remove})
+		if old == nil {
+			b.missing = append(b.missing, File{Path: p, Action: Missing})
+			continue
 		}
+		b.plan.changes[p] = nil
+		b.plan.Files = append(b.plan.Files, File{Path: p, Action: Remove})
 	}
 	return nil
 }

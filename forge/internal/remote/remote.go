@@ -25,8 +25,12 @@ func IsCommitSHA(ref string) bool {
 }
 
 // UpdateMessage is the message of the merge commit that brings an existing
-// branch up to date with its base, the same on every Remote.
+// branch up to date with its base, a branch or a commit, the same on every
+// Remote and in git merge's wording.
 func UpdateMessage(branch, base string) string {
+	if IsCommitSHA(base) {
+		return fmt.Sprintf("Merge commit '%s' into %s", base, branch)
+	}
 	return fmt.Sprintf("Merge branch '%s' into %s", base, branch)
 }
 

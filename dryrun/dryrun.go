@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/giantswarm/gitops-commit/internal/describe"
 	"github.com/giantswarm/gitops-commit/manifest"
 )
 
@@ -107,9 +108,9 @@ func answer(action string, obj *unstructured.Unstructured, err error) outcome {
 	case err == nil:
 		return outcome{}
 	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err):
-		return outcome{refused: fmt.Errorf("%s %s: %w", action, describe(obj), err)}
+		return outcome{refused: fmt.Errorf("%s %s: %w", action, describe.Object(obj), err)}
 	default:
-		return outcome{failed: fmt.Errorf("dry run %s %s: %w", action, describe(obj), err)}
+		return outcome{failed: fmt.Errorf("dry run %s %s: %w", action, describe.Object(obj), err)}
 	}
 }
 
@@ -131,14 +132,7 @@ func resourceFor(client dynamic.Interface, mapper meta.RESTMapper, obj *unstruct
 		return client.Resource(mapping.Resource), nil
 	}
 	if obj.GetNamespace() == "" {
-		return nil, fmt.Errorf("dry run: %s has no namespace", describe(obj))
+		return nil, fmt.Errorf("dry run: %s has no namespace", describe.Object(obj))
 	}
 	return client.Resource(mapping.Resource).Namespace(obj.GetNamespace()), nil
-}
-
-func describe(obj *unstructured.Unstructured) string {
-	if obj.GetNamespace() == "" {
-		return fmt.Sprintf("%s %q", obj.GetKind(), obj.GetName())
-	}
-	return fmt.Sprintf("%s %s/%s", obj.GetKind(), obj.GetNamespace(), obj.GetName())
 }

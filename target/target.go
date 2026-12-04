@@ -25,11 +25,28 @@ import (
 var ErrNotApplied = errors.New("not GitOps-applied")
 
 // ErrUnconfirmed is returned when an object's labels name a GitOps object
-// that cannot confirm them: it is gone, it has recorded no inventory yet, or
+// that cannot confirm them: it is not found, it has recorded no inventory yet, or
 // the object's inventory id is ambiguous. It is an ErrNotApplied: there is no
 // target. A caller that refuses a live write on an object GitOps may still
 // apply can tell it apart with errors.Is.
 var ErrUnconfirmed = fmt.Errorf("%w: labels unconfirmed", ErrNotApplied)
+
+// ErrControllerNotFound is returned when an object's labels name a GitOps
+// object that does not exist. It is an ErrUnconfirmed: whatever applied the
+// object was deleted, so nothing applies it from a file any more, which a
+// caller that refuses only what GitOps may still apply tells apart with
+// errors.Is.
+var ErrControllerNotFound = fmt.Errorf("%w: the GitOps object is not found", ErrUnconfirmed)
+
+// ErrNotPruned is returned when an object's labels name a GitOps object that
+// no longer applies it and does not prune it: its file left Git, and the
+// object stays on the cluster. It is an ErrNotApplied.
+var ErrNotPruned = fmt.Errorf("%w: kept on the cluster", ErrNotApplied)
+
+// ErrRendered is returned for an object a release renders (a Flux
+// HelmRelease): its manifest is a chart's output, not a file of its own. It is
+// an ErrNotApplied.
+var ErrRendered = fmt.Errorf("%w: rendered by a release", ErrNotApplied)
 
 // ErrTargetNamespace is returned for a namespace whose applying Kustomization
 // sets spec.targetNamespace to another namespace: a new object in its
@@ -54,10 +71,16 @@ type Controller struct {
 	// leave the location. A change prunes nothing through a controller that
 	// does not.
 	Prunes bool
+	// Transforms reports controller configuration that can change manifest
+	// content or identity before apply. A direct-object dry run cannot
+	// authorize the resulting objects without rendering them.
+	Transforms bool
 }
 
 // Resolver returns the commit target of a live object or of a new object.
 type Resolver interface {
+	// Successful targets must report controller-side transformations in
+	// Controller.Transforms, separately from transformations in source files.
 	// ForObject returns the target of obj, an object read from the cluster
 	// the resolver reads objects on: where its file lives. ErrNotApplied
 	// when no GitOps tool applies obj from a file.

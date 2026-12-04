@@ -28,3 +28,14 @@ The module is below 1.0, so v0.14.0 renames and removes without deprecated copie
 For `Target.Kustomization`, read `Controller.Prunes` for the pruning policy and `Controller.Object.GetName()` / `GetNamespace()` for the applying object's identity. Only callers needing Flux-specific fields need `flux.KustomizationOf`.
 
 The `forge`, `target`, and `provenance` names describe this library's GitOps model; they are not MCP or OAuth protocol types. `forge.OpenOne` detects competing pull requests but does not provide an atomic uniqueness guarantee.
+
+### New in v0.14
+
+- `commit.Committer` (`commit.New`, `Commit`) replaces each manager's own locate, dry-run, plan and open sequence; see the [development guide](development.md#commit-commit-a-change-to-live-objects).
+- `target.ErrControllerNotFound` (an `ErrUnconfirmed`), `target.ErrNotPruned` and `target.ErrRendered` (each an `ErrNotApplied`): labels naming a Kustomization that does not exist were `ErrUnconfirmed` and still match it.
+- `layout.Build` reports a removal of a file the base does not carry as `layout.Missing` in `Plan.Files`; code that reads every file as a change skips it.
+- `forge.Change.Added`, filled by `layout.Plan.Change`: `forge.Open` refuses an added file the base carries with `forge.ErrFileExists` before it writes anything, cuts the branch at the commit it checked, and then needs a remote that implements `forge.Reader` and `forge.HeadReader`. `forge.Remote.CreateBranch` takes a commit SHA as well as a branch name as its base.
+- `forge.Linker`, `layout.DefiningFiles`, `layout.Directory.FileOf`, `layout.CheckObjectFile`, `flux.LabelHelmReleaseName` and `LabelHelmReleaseNamespace`.
+- `commit.Part` accepts object changes only; raw-file workflows use `layout.Build` and `forge.Open` with their own authorization checks.
+- `forge.Change.BaseSHA` pins the branch cut to the commit used for planning.
+- `Controller.Transforms` reports controller-side changes to manifest content or identity. `Committer` refuses them and Kustomize transformations instead of authorizing raw objects whose rendered output can differ.

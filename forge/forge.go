@@ -31,7 +31,9 @@
 package forge
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -50,6 +52,19 @@ type Repository = provenance.Repository
 type Change struct {
 	Location provenance.Location
 	Files    map[string][]byte
+	// BaseSHA pins the commit used to compose these files. The new branch
+	// starts there; Location.Branch remains the pull request's target.
+	// Empty starts at the base branch's head when Open runs.
+	BaseSHA string
+	// Added are the paths of Files the change adds: absent from the base
+	// when the files were composed. Open reads the base's head once, refuses
+	// with ErrFileExists before it writes anything when that commit carries
+	// one with other content, and cuts the branch at BaseSHA when set, or
+	// at that checked commit otherwise, so a file
+	// that lands on the base later is a conflict in the pull request, never
+	// overwritten. Open then needs a remote that implements Reader and
+	// HeadReader.
+	Added []string
 }
 
 // Request names one run: its head branch, its commit message and pull request
@@ -102,11 +117,12 @@ type Status struct {
 // forgetest.Remote in tests. Every operation acts with the token the Remote
 // was built from.
 type Remote interface {
-	// CreateBranch creates branch from base. A branch that exists is brought
-	// up to date: base is merged into it when it is behind (a merge commit,
-	// history never rewritten), or ErrStaleBranch names the branch and its
-	// open pull request when base does not merge into it. The branch's head
-	// contains base when CreateBranch returns nil.
+	// CreateBranch creates branch from base: a branch name, cut at its head,
+	// or a full commit SHA, cut at that commit. A branch that exists is
+	// brought up to date: base is merged into it when it is behind (a merge
+	// commit, history never rewritten), or ErrStaleBranch names the branch
+	// and its open pull request when base does not merge into it. The
+	// branch's head contains base when CreateBranch returns nil.
 	CreateBranch(ctx context.Context, repo Repository, branch, base string) error
 	// Commit adds one commit with files to branch; a path whose content is
 	// nil is removed.
@@ -178,6 +194,17 @@ type Lister interface {
 type HeadReader interface {
 	// Head returns the SHA of the commit at the head of branch.
 	Head(ctx context.Context, repo Repository, branch string) (string, error)
+}
+
+// Linker links to a repository's commits and files on the Git host's web
+// interface: what a caller shows next to a revision a GitOps controller
+// applied. github.Remote and forgetest.Remote implement it.
+type Linker interface {
+	// CommitURL is the web page of the commit sha.
+	CommitURL(repo Repository, sha string) string
+	// FileURL is the web page of the file at path, at ref: a commit SHA for
+	// a link that never changes.
+	FileURL(repo Repository, ref, path string) string
 }
 
 // ChangeKind is what a merged pull request did to one file.
@@ -290,6 +317,8 @@ var (
 	// ErrFileNotFound: the branch or commit carries no file at the path, or
 	// the commit SHA a read or a list names is not in the repository.
 	ErrFileNotFound = errors.New("no such file")
+	// ErrFileExists: a path a change adds is already on its base.
+	ErrFileExists = errors.New("an added file is already in the repository")
 )
 
 // AuthError is ErrAuth with the status the remote answered and the operation
@@ -311,8 +340,13 @@ func (e *AuthError) Unwrap() error { return ErrAuth }
 // caller's title and body. A branch an earlier run left behind is brought up
 // to date with its base first, so files composed from the base's current
 // content never land on a head that lacks it (ErrStaleBranch when the base
-// does not merge in). Repositories are handled in name order; on an error the
-// pull requests opened so far are returned with it.
+// does not merge in). When a change sets Added, the branch is cut at the
+// base's head as Open read it unless BaseSHA pins the branch cut. A path of
+// Added that the current base carries
+// with other content refuses the repository with ErrFileExists before
+// anything is written to it. Repositories are
+// handled in name order; on an error the pull requests opened so far are
+// returned with it.
 func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]PullRequest, error) {
 	if req.Branch == "" || req.Title == "" {
 		return nil, ErrInvalidRequest
@@ -323,7 +357,11 @@ func Open(ctx context.Context, remote Remote, req Request, changes []Change) ([]
 	}
 	prs := make([]PullRequest, 0, len(groups))
 	for _, g := range groups {
-		if err := remote.CreateBranch(ctx, g.repo, req.Branch, g.base); err != nil {
+		from, err := cutPoint(ctx, remote, g)
+		if err != nil {
+			return prs, err
+		}
+		if err := remote.CreateBranch(ctx, g.repo, req.Branch, from); err != nil {
 			return prs, err
 		}
 		if err := remote.Commit(ctx, g.repo, req.Branch, req.Title, g.files); err != nil {
@@ -369,9 +407,48 @@ func Merge(ctx context.Context, remote Remote, pr PullRequest, approved bool) er
 }
 
 type group struct {
-	repo  Repository
-	base  string
-	files map[string][]byte
+	repo    Repository
+	base    string
+	files   map[string][]byte
+	added   []string
+	baseSHA string
+}
+
+// cutPoint checks added paths at the current base head. BaseSHA pins the
+// branch cut; otherwise an addition branches at the checked head, and an
+// update branches at the base branch's head when CreateBranch runs.
+func cutPoint(ctx context.Context, remote Remote, g group) (string, error) {
+	if len(g.added) == 0 {
+		if g.baseSHA != "" {
+			return g.baseSHA, nil
+		}
+		return g.base, nil
+	}
+	reader, ok := remote.(interface {
+		Reader
+		HeadReader
+	})
+	if !ok {
+		return "", errors.New("forge: the remote cannot read the base to check the added files")
+	}
+	sha, err := reader.Head(ctx, g.repo, g.base)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range g.added {
+		content, err := reader.ReadFile(ctx, g.repo, sha, p)
+		switch {
+		case err == nil && bytes.Equal(content, g.files[p]):
+		case err == nil:
+			return "", fmt.Errorf("%w: %s %s on %s at %s", ErrFileExists, g.repo, p, g.base, sha)
+		case !errors.Is(err, ErrFileNotFound):
+			return "", err
+		}
+	}
+	if g.baseSHA != "" {
+		return g.baseSHA, nil
+	}
+	return sha, nil
 }
 
 // groupByRepository folds the changes into one commit per repository, in
@@ -384,17 +461,28 @@ func groupByRepository(changes []Change) ([]group, error) {
 		}
 		g, ok := byRepo[c.Location.Repository]
 		if !ok {
-			g = &group{repo: c.Location.Repository, base: c.Location.Branch, files: map[string][]byte{}}
+			g = &group{repo: c.Location.Repository, base: c.Location.Branch, baseSHA: c.BaseSHA, files: map[string][]byte{}}
 			byRepo[c.Location.Repository] = g
 		}
-		if g.base != c.Location.Branch {
-			return nil, fmt.Errorf("%w: %s has %q and %q", ErrConflictingBase, g.repo, g.base, c.Location.Branch)
+		if g.base != c.Location.Branch || g.baseSHA != c.BaseSHA {
+			return nil, fmt.Errorf("%w: %s has %q at %q and %q at %q", ErrConflictingBase, g.repo, g.base, g.baseSHA, c.Location.Branch, c.BaseSHA)
+		}
+		if c.BaseSHA != "" {
+			if decoded, err := hex.DecodeString(c.BaseSHA); err != nil || len(decoded) != 20 {
+				return nil, fmt.Errorf("%w: %s is not a full commit SHA", ErrInvalidRequest, c.BaseSHA)
+			}
 		}
 		for path, content := range c.Files {
 			if _, dup := g.files[path]; dup {
 				return nil, fmt.Errorf("%w: %s %s", ErrDuplicatePath, g.repo, path)
 			}
 			g.files[path] = content
+		}
+		for _, path := range c.Added {
+			if c.Files[path] == nil {
+				return nil, fmt.Errorf("%w: %s %s is added but carries no content", ErrInvalidRequest, g.repo, path)
+			}
+			g.added = append(g.added, path)
 		}
 	}
 	groups := make([]group, 0, len(byRepo))

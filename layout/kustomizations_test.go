@@ -4,6 +4,8 @@ import (
 	"errors"
 	"path"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -125,4 +127,19 @@ func TestBuildClusterRejectsMultipleKustomizationFiles(t *testing.T) {
 			t.Fatalf("BuildCluster with duplicate files in %s = %v", directory, err)
 		}
 	}
+}
+
+func TestBuildReportsARemovalOfAMissingFile(t *testing.T) {
+	missing := path.Join(ownDir, "missing.yaml")
+	base := map[string][]byte{ownKust: []byte(ownResource), ownFile: []byte("kind: ConfigMap\n")}
+	plan, err := Build(t.Context(), seed(t, base), dir(), nil, []string{missing})
+	require.NoError(t, err)
+	require.False(t, plan.Changed())
+	require.Equal(t, []File{{Path: missing, Action: Missing}}, plan.Files)
+
+	plan, err = Build(t.Context(), seed(t, base), dir(), nil, []string{missing, ownFile})
+	require.NoError(t, err)
+	require.Contains(t, plan.Files, File{Path: missing, Action: Missing})
+	require.NotContains(t, plan.Change().Files, missing)
+	require.Contains(t, plan.Change().Files, ownFile)
 }

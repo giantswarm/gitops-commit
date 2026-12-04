@@ -11,6 +11,7 @@ Go module that lands rendered files in GitOps repositories with the caller's ide
 - `dryrun`: check Kubernetes RBAC and admission with the caller's client before committing.
 - `sopsenc`: encrypt secret files for the repository's SOPS recipients and generate secret values.
 - `layout`: organize files and plan changes to GitOps directories and workload clusters.
+- `commit`: the GitOps commit flow: resolve where each object's file lives, dry-run the change on the cluster as the caller, plan the files, and open one pull request per object.
 - `forge`: the Git host: create commits and pull requests, then merge approved changes with the caller's identity on the Git host.
 - `forge/github`: the GitHub implementation of the Remote interface.
 - `forge/forgetest`: an in-process Remote for tests.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/gitops-commit/manifest"
@@ -117,6 +118,36 @@ func TestObjectFilesRefusals(t *testing.T) {
 			if err == nil || test.want != nil && !errors.Is(err, test.want) {
 				t.Fatalf("ObjectFiles: %v, want %v", err, test.want)
 			}
+		})
+	}
+}
+
+func TestCheckObjectFile(t *testing.T) {
+	obj := liveObject("ConfigMap", "settings")
+	const own = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: team\n"
+	for _, tc := range []struct {
+		name    string
+		content string
+		shared  bool
+	}{
+		{name: "the object alone", content: own},
+		{name: "the object with comments and an empty document", content: "# settings\n---\n" + own + "---\n"},
+		{name: "another object as well", content: own + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n", shared: true},
+		{name: "another object only", content: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n", shared: true},
+		{name: "a substituted name", content: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ${OTHER_NAME}\n  namespace: team\n", shared: true},
+		{name: "an encrypted namespace", content: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: ENC[AES256_GCM,data:x]\n", shared: true},
+		{name: "an implicit namespace", content: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n", shared: true},
+		{name: "a malformed API version", content: "apiVersion: core/v1/invalid\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: team\n", shared: true},
+		{name: "a List holding the object", content: "apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: ConfigMap\n    metadata:\n      name: settings\n", shared: true},
+		{name: "nothing", content: "", shared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckObjectFile([]byte(tc.content), obj)
+			if tc.shared {
+				require.ErrorIs(t, err, ErrObjectFileMismatch)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

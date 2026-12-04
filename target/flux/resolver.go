@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/giantswarm/gitops-commit/internal/describe"
 	"github.com/giantswarm/gitops-commit/target"
 )
 
@@ -20,6 +21,19 @@ import (
 const (
 	LabelName      = "kustomize.toolkit.fluxcd.io/name"
 	LabelNamespace = "kustomize.toolkit.fluxcd.io/namespace"
+)
+
+// The labels helm-controller sets on every object a HelmRelease renders.
+const (
+	LabelHelmReleaseName      = "helm.toolkit.fluxcd.io/name"
+	LabelHelmReleaseNamespace = "helm.toolkit.fluxcd.io/namespace"
+)
+
+// pruneKey, as a label or an annotation set to pruneDisabled, makes
+// kustomize-controller keep an object that leaves its Kustomization.
+const (
+	pruneKey      = "kustomize.toolkit.fluxcd.io/prune"
+	pruneDisabled = "disabled"
 )
 
 // The Flux and core resources the resolver reads.
@@ -36,10 +50,13 @@ var (
 // proof. An object counts as applied, and its labels as its target, only when
 // the Kustomization the labels name lists the object in its inventory
 // (status.inventory): forged labels yield target.ErrNotApplied, never another
-// target. A Kustomization that is gone or has recorded no inventory yet
-// cannot confirm the labels: target.ErrUnconfirmed, which is an target.ErrNotApplied. An
-// object a HelmRelease renders has no file of its own and is not applied from
-// a file either.
+// target. A Kustomization that is gone (target.ErrControllerNotFound) or has
+// recorded no inventory yet cannot confirm the labels: target.ErrUnconfirmed,
+// which is a target.ErrNotApplied. A Kustomization that does not list the
+// object and does not prune it, by spec.prune or the object's
+// kustomize.toolkit.fluxcd.io/prune: disabled, kept it on the cluster:
+// target.ErrNotPruned. An object a HelmRelease renders has no file of its own:
+// target.ErrRendered.
 //
 // An inventory names no cluster, so the Kustomization must also apply to the
 // cluster the object lives on, whatever its inventory lists. For NewResolver that
@@ -93,10 +110,13 @@ func (f *Resolver) ForObject(ctx context.Context, obj *unstructured.Unstructured
 
 // resolve is ForObject with the Kustomization's spec.targetNamespace.
 func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) (resolved, error) {
-	what := describe(obj)
+	what := describe.Object(obj)
 	labels := obj.GetLabels()
 	name, namespace := labels[LabelName], labels[LabelNamespace]
 	if name == "" || namespace == "" {
+		if release := labels[LabelHelmReleaseName]; release != "" {
+			return resolved{}, fmt.Errorf("%w: HelmRelease %s/%s renders %s", target.ErrRendered, labels[LabelHelmReleaseNamespace], release, what)
+		}
 		return resolved{}, fmt.Errorf("%w: %s carries no %s and %s labels", target.ErrNotApplied, what, LabelName, LabelNamespace)
 	}
 	if f.kubeConfig != nil && namespace != f.kubeConfig.Namespace {
@@ -104,7 +124,7 @@ func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) 
 	}
 	ks, err := f.kustomizations.Resource(KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", target.ErrUnconfirmed, what, namespace, name)
+		return resolved{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", target.ErrControllerNotFound, what, namespace, name)
 	}
 	if err != nil {
 		return resolved{}, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
@@ -120,7 +140,11 @@ func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) 
 		return resolved{}, fmt.Errorf("%w: the name of %s contains %q, which Flux's inventory also uses for a colon in an RBAC name", target.ErrUnconfirmed, what, colonTranscoded)
 	}
 	if !lists(entries, obj) {
-		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", target.ErrNotApplied, namespace, name, what)
+		reason := target.ErrNotApplied
+		if prune, _, _ := unstructured.NestedBool(ks.Object, "spec", "prune"); !prune || pruneOff(obj) {
+			reason = target.ErrNotPruned
+		}
+		return resolved{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", reason, namespace, name, what)
 	}
 	return f.target(ctx, ks)
 }
@@ -203,7 +227,20 @@ func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (r
 		return resolved{}, err
 	}
 	targetNamespace, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
-	return resolved{Target: target.Target{Location: loc, Controller: target.Controller{Object: ks, Prunes: k.Prune}}, targetNamespace: targetNamespace}, nil
+	transforms := false
+	for _, field := range []string{"commonMetadata", "postBuild", "namePrefix", "nameSuffix", "patches", "images", "targetNamespace", "buildMetadata", "components"} {
+		if value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field); found && value != nil {
+			transforms = true
+			break
+		}
+	}
+	return resolved{Target: target.Target{Location: loc, Controller: target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms}}, targetNamespace: targetNamespace}, nil
+}
+
+// pruneOff reports whether obj opts out of pruning with the prune label or
+// annotation.
+func pruneOff(obj *unstructured.Unstructured) bool {
+	return obj.GetLabels()[pruneKey] == pruneDisabled || obj.GetAnnotations()[pruneKey] == pruneDisabled
 }
 
 // rbacGroup is the API group of the kinds whose names Flux's inventory
@@ -248,12 +285,4 @@ func lists(entries []any, obj *unstructured.Unstructured) bool {
 		}
 	}
 	return false
-}
-
-// describe names obj in a message.
-func describe(obj *unstructured.Unstructured) string {
-	if obj.GetNamespace() == "" {
-		return fmt.Sprintf("%s %s", obj.GetKind(), obj.GetName())
-	}
-	return fmt.Sprintf("%s %s/%s", obj.GetKind(), obj.GetNamespace(), obj.GetName())
 }
