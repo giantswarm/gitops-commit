@@ -98,7 +98,14 @@ func ParseRepositoryURL(raw string) (Repository, error) {
 		return Repository{}, err
 	}
 	if !strings.EqualFold(host, gitHubHost) && !strings.EqualFold(host, gitHubSSHOver443Host) {
-		return Repository{}, fmt.Errorf("%w: host %q in %q", ErrNotGitHub, host, withoutUserinfo(raw))
+		safe := withoutUserinfo(raw)
+		if safeHost, _, err := splitURL(safe); err == nil && safeHost == host {
+			return Repository{}, fmt.Errorf("%w: host %q in %q", ErrNotGitHub, host, safe)
+		}
+		// The host is not the host of the URL without its userinfo, so it can
+		// be a part of the userinfo: a password with an unescaped "/", "?" or
+		// "#" ends the parser's host early.
+		return Repository{}, fmt.Errorf("%w: %q", ErrNotGitHub, safe)
 	}
 	repoPath = strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
 	owner, name, ok := strings.Cut(repoPath, "/")
@@ -110,12 +117,13 @@ func ParseRepositoryURL(raw string) (Repository, error) {
 
 func splitURL(raw string) (host, repoPath string, err error) {
 	if !strings.Contains(raw, "://") {
-		// scp-like: git@github.com:owner/name.git. The user goes first, so
-		// that a user with a ":" in it is not taken for the host.
-		hostAndPath := withoutUserinfo(raw)
-		hostPart, pathPart, ok := strings.Cut(hostAndPath, ":")
+		// scp-like: git@github.com:owner/name.git
+		hostPart, pathPart, ok := strings.Cut(raw, ":")
 		if !ok {
-			return "", "", fmt.Errorf("%w: %q", ErrNotGitHub, hostAndPath)
+			return "", "", fmt.Errorf("%w: %q", ErrNotGitHub, withoutUserinfo(raw))
+		}
+		if _, h, hasUser := strings.Cut(hostPart, "@"); hasUser {
+			hostPart = h
 		}
 		return hostPart, pathPart, nil
 	}
@@ -138,10 +146,25 @@ func withoutUserinfo(s string) string {
 	if at < 0 {
 		return s
 	}
-	if scheme, _, ok := strings.Cut(s[:at], "://"); ok {
+	if scheme, _, ok := strings.Cut(s[:at], "://"); ok && isScheme(scheme) {
 		return scheme + "://" + s[at+1:]
 	}
 	return s[at+1:]
+}
+
+// isScheme reports whether s is a URL scheme (RFC 3986): a letter, then
+// letters, digits, "+", "-" or ".". A "://" in a password does not make the
+// text in front of it a scheme.
+func isScheme(s string) bool {
+	for i, c := range s {
+		switch {
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return s != ""
 }
 
 // parseError is url.Parse's error for raw, for a URL that does not parse,

@@ -81,6 +81,9 @@ func TestParseRepositoryURL(t *testing.T) {
 		"https://github.com/example-org/repo/extra",
 		"not-a-url",
 		"ssh://git@github.com/",
+		// scp-like: the host ends at the first ":", as git reads it.
+		"evil.example:x@github.com:example-org/example-config.git",
+		"git@git.example.com:mirror@github.com:example-org/example-config.git",
 	} {
 		if _, err := ParseRepositoryURL(raw); !errors.Is(err, ErrNotGitHub) {
 			t.Errorf("ParseRepositoryURL(%q) error = %v, want ErrNotGitHub", raw, err)
@@ -119,7 +122,15 @@ func TestErrorsLeaveOutUserinfo(t *testing.T) {
 		{"scp-like without a colon", parse("s3cr3t-token@git.example.com/team/config"), ErrNotGitHub, exampleHost},
 		{"URL that does not parse", parse("https://s3cr3t-user:s3cr3t-token@git.example.com/team/%zz.git"), ErrNotGitHub, exampleHost},
 		{"userinfo that does not parse", parse("https://s3cr3t-user:s3cr3t/token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		// The parser ends the host at an unescaped "/", "?" or "#" in the
+		// userinfo, and takes a part of the credential for the host.
+		{"token with a slash", parse("https://s3cr3t/token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		{"token with a question mark", parse("https://s3cr3t?token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		{"token with a hash", parse("https://s3cr3t#token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		{"password with digits before a slash", parse("https://s3cr3t-user:1234/token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		{"scp-like password with a scheme separator", parse("git:s3cr3t://token@git.example.com:team/config.git"), ErrNotGitHub, exampleHost},
 		{"explicit URL", explicit("https://s3cr3t-token@github.com/example-org/example-config", mainBranch), ErrNotGitHub, gitHubHost},
+		{"explicit password with a scheme separator", explicit("git:s3cr3t://token@git.example.com:team/config.git", mainBranch), ErrNotGitHub, exampleHost},
 		{"explicit repository without branch", explicit("s3cr3t-user:s3cr3t-token@github.com/example-config", ""), ErrNoBranch, gitHubHost},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
