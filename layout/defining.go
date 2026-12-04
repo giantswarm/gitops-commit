@@ -32,7 +32,7 @@ var kustomizeTransforms = []string{
 }
 
 // kustomizeEntries are the kustomization keys whose entries load files.
-var kustomizeEntries = []string{resourcesKey, "bases", "components"}
+var kustomizeEntries = []string{resourcesKey, basesKey, "components"}
 
 // DefiningFiles returns the files under dir at ref that define obj or may
 // define it, sorted by path; none when no file does. Pass a commit SHA as

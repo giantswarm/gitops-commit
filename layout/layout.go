@@ -230,7 +230,9 @@ func ReplaceSecrets(paths ...string) Option {
 // is unless ReplaceSecrets names it. The directory's kustomization file
 // lists every file it keeps and is removed with the last one; the parent's
 // kustomization file, where there is one, lists the directory while it has
-// files. Both are edited on their
+// files. A kustomization file is read as Kustomize reads it: where it repeats
+// the resources key, the last one counts and is the one edited, and the
+// parent's deprecated bases list counts as well. Both are edited on their
 // YAML nodes: comments and every other key stay. Read errors from r are
 // returned as they are (forge.AuthError included).
 func Build(ctx context.Context, r forge.Reader, dir Directory, write map[string][]byte, remove []string, opts ...Option) (*Plan, error) {
@@ -541,24 +543,37 @@ func (b *builder) kustomization() (emptied bool, err error) {
 
 // parent lists the directory in the parent's kustomization file, where
 // there is one, while it has files, and takes the entry out with the last.
+// It reads the file as Kustomize builds it: the last resources key and the
+// deprecated bases list each list the directory. A new entry goes into the
+// last resources key; the last file takes the entry out of both lists.
 func (b *builder) parent(emptied bool) error {
 	existing, err := b.kustomizationOf(b.dir.Directory)
 	if err != nil || existing == nil {
 		return err
 	}
 	ppath, parent := existing.path, existing.content
-	entries, err := Resources(parent)
+	resources, err := Resources(parent)
+	if err != nil {
+		return fmt.Errorf("%s in %s: %w", ppath, b.dir.Repository, err)
+	}
+	bases, err := listOf(parent, basesKey)
 	if err != nil {
 		return fmt.Errorf("%s in %s: %w", ppath, b.dir.Repository, err)
 	}
 	isDir := b.isDirectory
-	has := slices.ContainsFunc(entries, isDir)
+	inResources, inBases := slices.ContainsFunc(resources, isDir), slices.ContainsFunc(bases, isDir)
 	var updated []byte
 	switch {
-	case !emptied && !has:
-		updated, err = WithResources(parent, append(entries, b.dir.Name))
-	case emptied && has:
-		updated, err = WithResources(parent, slices.DeleteFunc(entries, isDir))
+	case !emptied && !inResources && !inBases:
+		updated, err = WithResources(parent, append(resources, b.dir.Name))
+	case emptied && (inResources || inBases):
+		updated = parent
+		if inResources {
+			updated, err = WithResources(updated, slices.DeleteFunc(resources, isDir))
+		}
+		if err == nil && inBases {
+			updated, err = withList(updated, basesKey, slices.DeleteFunc(bases, isDir))
+		}
 	default:
 		return nil
 	}

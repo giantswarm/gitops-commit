@@ -3,6 +3,7 @@ package layout
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -16,27 +17,39 @@ var errNoMapping = errors.New("not a YAML mapping")
 // directories it builds.
 const resourcesKey = "resources"
 
+// basesKey is the deprecated kustomization key whose entries Kustomize still
+// builds as resources.
+const basesKey = "bases"
+
 // newKustomization is the head of a kustomization.yaml the plan creates.
 const newKustomization = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
 
-// Resources is the resources list of a kustomization.yaml; nil content, an
-// empty file and a file without the list have none.
+// Resources is the resources list of a kustomization.yaml, as Kustomize
+// reads it: the last resources key where the file repeats it. nil content,
+// an empty file and a file without the list have none.
 func Resources(raw []byte) ([]string, error) {
+	return listOf(raw, resourcesKey)
+}
+
+// listOf is the list under key of a kustomization.yaml, the last key where the
+// file repeats it; nil content, an empty file and a file without the key
+// have none.
+func listOf(raw []byte, key string) ([]string, error) {
 	_, m, err := mapping(raw)
 	if err != nil {
 		return nil, err
 	}
-	seq := resourcesNode(m)
+	seq := valueOf(m, key)
 	if seq == nil || seq.Tag == "!!null" {
 		return nil, nil
 	}
 	if seq.Kind != yaml.SequenceNode {
-		return nil, errors.New("resources is not a list")
+		return nil, fmt.Errorf("%s is not a list", key)
 	}
 	var out []string
 	for _, n := range seq.Content {
 		if n.Kind != yaml.ScalarNode {
-			return nil, errors.New("resources holds an entry that is not a string")
+			return nil, fmt.Errorf("%s holds an entry that is not a string", key)
 		}
 		out = append(out, n.Value)
 	}
@@ -45,8 +58,16 @@ func Resources(raw []byte) ([]string, error) {
 
 // WithResources is the kustomization.yaml with its resources list replaced
 // by resources, every other key and comment kept — an entry that stays keeps
-// its node and so its comments; a new file for nil content.
+// its node and so its comments; a new file for nil content. Where the file
+// repeats the resources key, the last one, which Kustomize reads, is
+// replaced and the others stay as they are.
 func WithResources(raw []byte, resources []string) ([]byte, error) {
+	return withList(raw, resourcesKey, resources)
+}
+
+// withList is the kustomization.yaml with the list under key replaced by
+// entries, as WithResources does for the resources key.
+func withList(raw []byte, key string, entries []string) ([]byte, error) {
 	if raw == nil {
 		raw = []byte(newKustomization)
 	}
@@ -54,7 +75,7 @@ func WithResources(raw []byte, resources []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	old := resourcesNode(m)
+	old := valueOf(m, key)
 	kept := map[string]*yaml.Node{}
 	if old != nil && old.Kind == yaml.SequenceNode {
 		for _, n := range old.Content {
@@ -62,7 +83,7 @@ func WithResources(raw []byte, resources []string) ([]byte, error) {
 		}
 	}
 	list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-	for _, r := range resources {
+	for _, r := range entries {
 		n, ok := kept[r]
 		if !ok {
 			n = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: r}
@@ -70,7 +91,7 @@ func WithResources(raw []byte, resources []string) ([]byte, error) {
 		list.Content = append(list.Content, n)
 	}
 	if old == nil {
-		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: resourcesKey}, list)
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, list)
 	} else {
 		if old.Kind == yaml.SequenceNode {
 			list.Style = old.Style
@@ -108,15 +129,17 @@ func mapping(raw []byte) (*yaml.Node, *yaml.Node, error) {
 	return &doc, doc.Content[0], nil
 }
 
-// resourcesNode is the value node of the mapping's resources key, nil when
-// the key is absent.
-func resourcesNode(m *yaml.Node) *yaml.Node {
+// valueOf is the value node of the mapping's key, nil when the key is
+// absent. Where the mapping repeats the key it is the last one: Kustomize
+// reads that one.
+func valueOf(m *yaml.Node, key string) *yaml.Node {
+	var value *yaml.Node
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == resourcesKey {
-			return m.Content[i+1]
+		if m.Content[i].Value == key {
+			value = m.Content[i+1]
 		}
 	}
-	return nil
+	return value
 }
 
 // comments is the text of raw when it holds comments and blank lines only,
