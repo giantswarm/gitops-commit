@@ -76,10 +76,10 @@ func (l Location) Path(name string) (string, error) {
 func Explicit(repository, branch, directory string) (Location, error) {
 	owner, name, ok := strings.Cut(repository, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return Location{}, fmt.Errorf("%w: repository %q is not owner/name", ErrNotGitHub, repository)
+		return Location{}, fmt.Errorf("%w: repository %q is not owner/name", ErrNotGitHub, withoutUserinfo(repository))
 	}
 	if branch == "" {
-		return Location{}, fmt.Errorf("%w: %s", ErrNoBranch, repository)
+		return Location{}, fmt.Errorf("%w: %s", ErrNoBranch, withoutUserinfo(repository))
 	}
 	dir, err := normalizeDirectory(directory)
 	if err != nil {
@@ -90,40 +90,70 @@ func Explicit(repository, branch, directory string) (Location, error) {
 
 // ParseRepositoryURL returns the GitHub repository a Flux GitRepository URL
 // names, in its https, ssh:// or scp-like git@ form, with or without ".git",
-// on github.com or on GitHub's SSH endpoint on port 443, ssh.github.com.
+// on github.com or on GitHub's SSH endpoint on port 443, ssh.github.com. An
+// error quotes the URL without its userinfo, which can carry a credential.
 func ParseRepositoryURL(raw string) (Repository, error) {
 	host, repoPath, err := splitURL(raw)
 	if err != nil {
 		return Repository{}, err
 	}
 	if !strings.EqualFold(host, gitHubHost) && !strings.EqualFold(host, gitHubSSHOver443Host) {
-		return Repository{}, fmt.Errorf("%w: host %q in %q", ErrNotGitHub, host, raw)
+		return Repository{}, fmt.Errorf("%w: host %q in %q", ErrNotGitHub, host, withoutUserinfo(raw))
 	}
 	repoPath = strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
 	owner, name, ok := strings.Cut(repoPath, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return Repository{}, fmt.Errorf("%w: %q", ErrNotGitHub, raw)
+		return Repository{}, fmt.Errorf("%w: %q", ErrNotGitHub, withoutUserinfo(raw))
 	}
 	return Repository{Owner: owner, Name: name}, nil
 }
 
 func splitURL(raw string) (host, repoPath string, err error) {
 	if !strings.Contains(raw, "://") {
-		// scp-like: git@github.com:owner/name.git
-		hostPart, pathPart, ok := strings.Cut(raw, ":")
+		// scp-like: git@github.com:owner/name.git. The user goes first, so
+		// that a user with a ":" in it is not taken for the host.
+		hostAndPath := withoutUserinfo(raw)
+		hostPart, pathPart, ok := strings.Cut(hostAndPath, ":")
 		if !ok {
-			return "", "", fmt.Errorf("%w: %q", ErrNotGitHub, raw)
-		}
-		if _, h, hasUser := strings.Cut(hostPart, "@"); hasUser {
-			hostPart = h
+			return "", "", fmt.Errorf("%w: %q", ErrNotGitHub, hostAndPath)
 		}
 		return hostPart, pathPart, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %q: %w", ErrNotGitHub, raw, err)
+		return "", "", fmt.Errorf("%w: %q: %w", ErrNotGitHub, withoutUserinfo(raw), parseError(raw))
 	}
 	return u.Hostname(), u.Path, nil
+}
+
+// withoutUserinfo returns s without the user[:password]@ part in front of
+// its host, so that an error can quote a repository URL that carries a
+// credential. Everything before the last "@" goes, except a "scheme://" in
+// front of it: a password with an unescaped "/", "?" or "#" in it does not
+// end where a URL parser ends the userinfo, so only the last "@" is a safe
+// bound. An "@" after the host is rare in a repository URL; there the error
+// quotes less of the URL, never the credential.
+func withoutUserinfo(s string) string {
+	at := strings.LastIndex(s, "@")
+	if at < 0 {
+		return s
+	}
+	if scheme, _, ok := strings.Cut(s[:at], "://"); ok {
+		return scheme + "://" + s[at+1:]
+	}
+	return s[at+1:]
+}
+
+// parseError is url.Parse's error for raw, for a URL that does not parse,
+// without the URL's userinfo: the parser's own error quotes raw and can quote
+// a part of the password. When the URL parses once its userinfo is gone, the
+// userinfo was what did not parse.
+func parseError(raw string) error {
+	safe := withoutUserinfo(raw)
+	if _, err := url.Parse(safe); err != nil {
+		return err
+	}
+	return &url.Error{Op: "parse", URL: safe, Err: errors.New("invalid userinfo")}
 }
 
 // normalizeDirectory turns a Flux spec.path into a repository-relative

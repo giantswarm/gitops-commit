@@ -2,6 +2,7 @@ package provenance
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -84,5 +85,50 @@ func TestParseRepositoryURL(t *testing.T) {
 		if _, err := ParseRepositoryURL(raw); !errors.Is(err, ErrNotGitHub) {
 			t.Errorf("ParseRepositoryURL(%q) error = %v, want ErrNotGitHub", raw, err)
 		}
+	}
+}
+
+// A repository URL can carry a credential in its userinfo. The managers show
+// these errors to callers who may not read the GitRepository, and log them:
+// no error quotes the userinfo, and each still names the host.
+func TestErrorsLeaveOutUserinfo(t *testing.T) {
+	const (
+		secret      = "s3cr3t"
+		exampleHost = "git.example.com"
+	)
+	parse := func(raw string) error {
+		_, err := ParseRepositoryURL(raw)
+		return err
+	}
+	explicit := func(repository, branch string) error {
+		_, err := Explicit(repository, branch, "")
+		return err
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+		host string
+	}{
+		{"https user and password", parse("https://s3cr3t-user:s3cr3t-token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		{"https token as user", parse("https://s3cr3t-token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		{"ssh user", parse("ssh://s3cr3t-user@git.example.com:2222/team/config.git"), ErrNotGitHub, exampleHost},
+		{"scp-like user", parse("s3cr3t-token@git.example.com:team/config.git"), ErrNotGitHub, exampleHost},
+		{"scp-like user and password", parse("s3cr3t-user:s3cr3t-token@git.example.com:team/config.git"), ErrNotGitHub, exampleHost},
+		{"GitHub URL without owner/name", parse("https://s3cr3t-token@github.com/example-org"), ErrNotGitHub, gitHubHost},
+		{"scp-like without a colon", parse("s3cr3t-token@git.example.com/team/config"), ErrNotGitHub, exampleHost},
+		{"URL that does not parse", parse("https://s3cr3t-user:s3cr3t-token@git.example.com/team/%zz.git"), ErrNotGitHub, exampleHost},
+		{"userinfo that does not parse", parse("https://s3cr3t-user:s3cr3t/token@git.example.com/team/config.git"), ErrNotGitHub, exampleHost},
+		{"explicit URL", explicit("https://s3cr3t-token@github.com/example-org/example-config", mainBranch), ErrNotGitHub, gitHubHost},
+		{"explicit repository without branch", explicit("s3cr3t-user:s3cr3t-token@github.com/example-config", ""), ErrNoBranch, gitHubHost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !errors.Is(tc.err, tc.want) {
+				t.Fatalf("error = %v, want %v", tc.err, tc.want)
+			}
+			if msg := tc.err.Error(); strings.Contains(msg, secret) || !strings.Contains(msg, tc.host) {
+				t.Fatalf("error = %q, want host %q and no userinfo", msg, tc.host)
+			}
+		})
 	}
 }

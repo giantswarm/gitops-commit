@@ -3,6 +3,7 @@ package flux
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/provenance"
@@ -88,6 +89,22 @@ func TestResolveErrors(t *testing.T) {
 				t.Fatalf("Resolve(%s) error = %v, want %v", tc.name, err, tc.want)
 			}
 		})
+	}
+}
+
+// The managers show Resolve's error to callers who may not read the
+// GitRepository: it names the host without the credential in the URL.
+func TestResolveErrorLeavesOutURLCredential(t *testing.T) {
+	flux := Objects{
+		Kustomizations:  []Kustomization{{Name: configName, Namespace: testNamespace, SourceRef: SourceRef{Kind: KindGitRepository, Name: configName}, Path: pathX}},
+		GitRepositories: []GitRepository{{Name: configName, Namespace: testNamespace, URL: "https://s3cr3t-token@git.example.com/team/config.git", Branch: mainBranch}},
+	}
+	_, err := flux.Resolve(testNamespace, configName)
+	if !errors.Is(err, provenance.ErrNotGitHub) {
+		t.Fatalf("Resolve error = %v, want ErrNotGitHub", err)
+	}
+	if msg := err.Error(); strings.Contains(msg, "s3cr3t") || !strings.Contains(msg, "git.example.com") {
+		t.Fatalf("Resolve error = %q, want the host and no credential", msg)
 	}
 }
 
