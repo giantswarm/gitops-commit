@@ -556,6 +556,36 @@ func TestCommitRefusesAnIncompleteRequest(t *testing.T) {
 	}
 }
 
+func secret(name string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{apiVersion: "v1", kind: "Secret"}}
+	obj.SetNamespace(team)
+	obj.SetName(name)
+	return obj
+}
+
+func TestCommitRefusesSecrets(t *testing.T) {
+	for name, change := range map[string]func(*commit.Request){
+		"an applied Secret": func(r *commit.Request) {
+			r.Parts[0].Change.Apply = []*unstructured.Unstructured{secret(settings)}
+		},
+		"an applied Secret beside another object": func(r *commit.Request) {
+			r.Parts[0].Change.Apply = append(r.Parts[0].Change.Apply, secret("other"))
+		},
+		"a removed Secret": func(r *commit.Request) {
+			r.Parts[0].Change = manifest.Change{Remove: []*unstructured.Unstructured{secret(settings)}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			remote, c := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
+			request := edit("new")
+			change(&request)
+			_, err := c.Commit(t.Context(), request)
+			requireReason(t, err, metav1.StatusReasonInvalid)
+			require.Empty(t, remote.PullRequests())
+		})
+	}
+}
+
 func TestCommitRefusesKustomizeTransformations(t *testing.T) {
 	for _, file := range []string{"apps/kustomization.yaml", ownKust} {
 		for _, transformation := range []string{"namePrefix: prod-\n", "namespace: other\n", "commonLabels: {authorization: privileged}\n", "components: [../component]\n"} {

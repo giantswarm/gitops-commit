@@ -205,6 +205,11 @@ func validate(request Request) error {
 		if (part.Object == nil) == (part.Namespace == "") {
 			return invalid("part %d needs an object or a namespace, not both", i)
 		}
+		for _, object := range slices.Concat(part.Change.Apply, part.Change.Remove) {
+			if object.GetAPIVersion() == "v1" && object.GetKind() == "Secret" {
+				return invalid("part %d changes Secret %s/%s: Secrets are written by the party that holds their values, through sopsenc and layout", i, object.GetNamespace(), object.GetName())
+			}
+		}
 		if part.Location != (provenance.Location{}) {
 			named, err := provenance.Explicit(part.Location.Repository.String(), part.Location.Branch, part.Location.Directory)
 			if err != nil || named != part.Location {

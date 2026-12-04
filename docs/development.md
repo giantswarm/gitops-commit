@@ -158,6 +158,8 @@ Every refusal is a `*commit.Error` implementing `apierrors.APIStatus`, so `apier
 
 `Committer` accepts Kubernetes objects through `manifest.Change`. The dry run authorizes submitted objects; controllers that render further objects from a HelmRelease or Kustomization need their own tenant identity and admission controls. Raw-file workflows use `layout.Build` and `forge.Open` with their own authorization contract.
 
+`Committer` refuses a request that applies or removes a v1 Secret. Its dry run is a server-side apply, which needs `patch` on the Secret, and a `patch` response returns the stored values. A Secret's file is written and removed by the party that holds its values: it encrypts the Secret with `sopsenc` and plans the file with `layout.Build` (`Encrypted`, `ReplaceSecrets`).
+
 `Committer` supports untransformed resource files. The writer and parent Kustomization may set only `apiVersion`, `kind`, `metadata` and `resources`; `layout.WithoutTransformations` enforces this at the pinned revision. The resolver reports controller-side transformations through `Controller.Transforms`; Flux reports `commonMetadata`, `postBuild`, name prefixes and suffixes, patches, images, target namespace, build metadata and components. These are refused rather than authorizing one raw object and changing another rendered object. A named fallback location must be trusted configuration for an untransformed controller; no inventory proves its controller configuration. Workflows using transformations must render and authorize the effective objects through their own flow.
 
 ### `forge`: write and merge changes on the Git host
