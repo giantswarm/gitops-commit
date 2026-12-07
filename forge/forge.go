@@ -196,23 +196,6 @@ type HeadReader interface {
 	Head(ctx context.Context, repo Repository, branch string) (string, error)
 }
 
-// AtRevision returns a Reader that reads every file at revision, whatever ref
-// its caller passes. A caller that resolved revision with HeadReader.Head
-// hands it to code that reads by branch name, such as layout.Build, so the
-// files it composes match the Change.BaseSHA it opens with.
-func AtRevision(r Reader, revision string) Reader {
-	return revisionReader{reader: r, revision: revision}
-}
-
-type revisionReader struct {
-	reader   Reader
-	revision string
-}
-
-func (r revisionReader) ReadFile(ctx context.Context, repo Repository, _, path string) ([]byte, error) {
-	return r.reader.ReadFile(ctx, repo, r.revision, path)
-}
-
 // Linker links to a repository's commits and files on the Git host's web
 // interface: what a caller shows next to a revision a GitOps controller
 // applied. github.Remote and forgetest.Remote implement it.
