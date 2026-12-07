@@ -184,9 +184,6 @@ func (c *Committer) Commit(ctx context.Context, request Request) (Result, error)
 	if err != nil || request.DryRun || len(changes) == 0 {
 		return result, err
 	}
-	for i := range changes {
-		changes[i].BaseSHA = baseSHA
-	}
 	pr, err := forge.OpenOne(ctx, c.config.Forge, request.BranchPrefix, forge.Request{Title: request.Title, Body: request.Body}, changes)
 	result.PullRequest = pr
 	return result, fromForge(err)
@@ -264,7 +261,7 @@ func (c *Committer) plan(ctx context.Context, part Part, resolvedTarget target.T
 		file, _ := dir.FileOf(object, part.FileName)
 		objects[file] = object
 	}
-	plan, err := layout.Build(ctx, revisionReader{Reader: c.config.Forge, revision: baseSHA}, dir, write, remove, layout.WithoutTransformations())
+	plan, err := layout.Build(ctx, c.config.Forge, dir, write, remove, layout.AtRevision(baseSHA), layout.WithoutTransformations())
 	if err != nil {
 		if errors.Is(err, layout.ErrUnsupportedKustomization) {
 			refusal := invalid("%v", err)
@@ -321,15 +318,6 @@ func (c *Committer) checkObjectFile(ctx context.Context, location provenance.Loc
 		return refuse(ReasonObjectFileMismatch, http.StatusConflict, err, "%s on %s: %v: use a file that explicitly defines only this object", file, where(location), err)
 	}
 	return nil
-}
-
-type revisionReader struct {
-	forge.Reader
-	revision string
-}
-
-func (r revisionReader) ReadFile(ctx context.Context, repository provenance.Repository, _, file string) ([]byte, error) {
-	return r.Reader.ReadFile(ctx, repository, r.revision, file)
 }
 
 func disjoint(parts []PartResult) ([]forge.Change, error) {

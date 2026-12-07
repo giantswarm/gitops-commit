@@ -430,3 +430,40 @@ func TestBuildRefusesAnotherObjectAtASecretPath(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildAtRevisionReadsThatCommitAndPinsTheChange(t *testing.T) {
+	ctx := t.Context()
+	fake := seed(t, map[string][]byte{
+		parentPath:       []byte("resources:\n  - model-manager\n"),
+		dirKustomization: []byte("resources:\n  - other.yaml\n"),
+	})
+	planned, err := fake.Head(ctx, repo, mainBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.Commit(ctx, repo, mainBranch, "merged meanwhile", map[string][]byte{dirKustomization: []byte("resources:\n  - other.yaml\n  - merged.yaml\n")}); err != nil {
+		t.Fatal(err)
+	}
+	qwen := map[string][]byte{plainFile: write()[plainFile]}
+
+	plan, err := Build(ctx, fake, dir(), qwen, nil, AtRevision(planned))
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := plan.Change()
+	if change.BaseSHA != planned {
+		t.Errorf("BaseSHA = %q, want the planned commit %q", change.BaseSHA, planned)
+	}
+	res, err := Resources(change.Files[dirKustomization])
+	if err != nil || strings.Join(res, ",") != "other.yaml,qwen.yaml" {
+		t.Errorf("directory resources = %v, %v: want them read at the planned commit", res, err)
+	}
+
+	plan, err = Build(ctx, fake, dir(), qwen, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base := plan.Change().BaseSHA; base != "" {
+		t.Errorf("BaseSHA = %q without AtRevision, want empty", base)
+	}
+}
