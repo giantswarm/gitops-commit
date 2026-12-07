@@ -467,3 +467,20 @@ func TestOpenRefusesConflictingOrInvalidBaseCommits(t *testing.T) {
 	require.ErrorIs(t, err, forge.ErrInvalidRequest)
 	require.Empty(t, remote.PullRequests())
 }
+
+func TestAtRevisionReadsTheRevisionWhateverRefItIsGiven(t *testing.T) {
+	ctx := t.Context()
+	f := forgetest.NewRemote()
+	f.AddBranch(repoA, mainBranch, map[string][]byte{readme: []byte("planned")})
+	revision, err := f.Head(ctx, repoA, mainBranch)
+	require.NoError(t, err)
+	require.NoError(t, f.Commit(ctx, repoA, mainBranch, "land meanwhile", map[string][]byte{readme: []byte("landed")}))
+
+	content, err := forge.AtRevision(f, revision).ReadFile(ctx, repoA, mainBranch, readme)
+	require.NoError(t, err)
+	require.Equal(t, "planned", string(content))
+
+	content, err = f.ReadFile(ctx, repoA, mainBranch, readme)
+	require.NoError(t, err)
+	require.Equal(t, "landed", string(content))
+}
