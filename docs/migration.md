@@ -1,5 +1,12 @@
 # Migration
 
+## v0.17 to v0.18
+
+| v0.17 | v0.18 |
+| --- | --- |
+| `dryrun.Check(ctx, client, mapper, fieldManager, change)` | `dryrun.Checker{Client, Mapper, FieldManager}.Check(ctx, change)`, or `dryrun.NewChecker(client, discoveryClient, fieldManager)` for a Mapper read from discovery |
+| `commit.Config{Cluster, Mapper, FieldManager}` | `commit.Config{Cluster: dryrun.Checker{...}}` |
+
 ## v0.13 to v0.14
 
 The module is below 1.0, so v0.14.0 renames and removes without deprecated copies. The Git host moved from `commit` to `forge`, so that `commit` can hold the GitOps commit flow. Update imports as follows:

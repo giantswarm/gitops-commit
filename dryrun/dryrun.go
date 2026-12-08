@@ -48,8 +48,8 @@ type Checker struct {
 
 // NewChecker returns a Checker whose Mapper reads the cluster's discovery,
 // cached for the Checker's lifetime and refreshed when a kind is not found.
-func NewChecker(client dynamic.Interface, discovery discovery.DiscoveryInterface, fieldManager string) Checker {
-	return Checker{Client: client, Mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(discovery)), FieldManager: fieldManager}
+func NewChecker(client dynamic.Interface, discoveryClient discovery.DiscoveryInterface, fieldManager string) Checker {
+	return Checker{Client: client, Mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(discoveryClient)), FieldManager: fieldManager}
 }
 
 // Validate reports a Checker without its client, mapper or field manager.
