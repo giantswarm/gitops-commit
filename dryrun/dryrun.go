@@ -26,9 +26,10 @@ import (
 )
 
 // ErrRefused is the cluster refusing at least one object of a change for the
-// caller's identity: RBAC (Forbidden) or admission (Forbidden or Invalid). The error
-// Check returns also wraps each refusal, so apierrors.IsForbidden and
-// apierrors.IsInvalid hold for the first one.
+// caller's identity: RBAC (Forbidden) or admission (Forbidden, Invalid, or Bad
+// Request, the code the apiserver gives an admission webhook's denial that
+// sets none above 400). The error Check returns also wraps each refusal, so
+// apierrors.IsForbidden, IsInvalid or IsBadRequest holds for the first one.
 var ErrRefused = errors.New("the cluster refuses the change")
 
 // Check dry-runs change with client, the caller's client, mapping each
@@ -107,7 +108,7 @@ func answer(action string, obj *unstructured.Unstructured, err error) outcome {
 	switch {
 	case err == nil:
 		return outcome{}
-	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err):
+	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
 		return outcome{refused: fmt.Errorf("%s %s: %w", action, describe.Object(obj), err)}
 	default:
 		return outcome{failed: fmt.Errorf("dry run %s %s: %w", action, describe.Object(obj), err)}
