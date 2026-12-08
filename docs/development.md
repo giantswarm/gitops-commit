@@ -138,8 +138,6 @@ The cluster's Flux Kustomization inherits the Organization's source, service acc
 
 `RemoveCluster` removes the cluster directory, the Flux Kustomization file and its entry in the parent kustomization. `ClusterPlan.Prune` indicates whether merging alone removes the cluster. If it does not, the caller must also delete the live per-cluster Kustomization so Flux can collect the cluster.
 
-`ClusterPlan.Objects` is what the plan's own files apply and remove, for the dry run: the cluster's Flux Kustomization as `BuildCluster` writes it, or the one `RemoveCluster` removes, with `Objects.Prune` set to `Prune`. The caller adds its own objects to `Apply` and, where `Prune` holds, `Resolver.Applied` of the cluster's Kustomization to `Remove`.
-
 A writer adding objects later, such as node pools, uses its own `Directory` under the cluster directory.
 
 ### `commit`: commit a change to live objects
