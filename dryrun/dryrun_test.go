@@ -3,6 +3,7 @@ package dryrun
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -135,9 +136,12 @@ func TestCheckNamesEveryRefusal(t *testing.T) {
 	client, calls := recorder(t, map[string]error{
 		"rbac":      apierrors.NewForbidden(configMaps.GroupResource(), "rbac", errors.New("no binding")),
 		"admission": apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "admission", nil),
+		// An admission webhook's denial, as the apiserver returns one whose
+		// webhook sets no code: 400 and no reason.
+		"webhook": &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusBadRequest, Message: `admission webhook "validate.policy.example" denied the request: serviceAccountName is required`}},
 	})
 	change := manifest.Change{Prune: true,
-		Apply:  []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "rbac"), object("ConfigMap", teamNamespace, "fine")},
+		Apply:  []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "rbac"), object("ConfigMap", teamNamespace, "fine"), object("ConfigMap", teamNamespace, "webhook")},
 		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "admission")},
 	}
 
@@ -148,7 +152,7 @@ func TestCheckNamesEveryRefusal(t *testing.T) {
 	if !apierrors.IsForbidden(err) {
 		t.Errorf("Check: %v, want the Forbidden refusal wrapped", err)
 	}
-	for _, want := range []string{"apply ConfigMap team/rbac", "prune ConfigMap team/admission"} {
+	for _, want := range []string{"apply ConfigMap team/rbac", "apply ConfigMap team/webhook", "prune ConfigMap team/admission"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Check: %v, want it to name %q", err, want)
 		}
@@ -156,7 +160,7 @@ func TestCheckNamesEveryRefusal(t *testing.T) {
 	if strings.Contains(err.Error(), "fine") {
 		t.Errorf("Check: %v names an accepted object", err)
 	}
-	if len(*calls) != 3 {
+	if len(*calls) != 4 {
 		t.Errorf("got %d requests, want every object checked", len(*calls))
 	}
 }
