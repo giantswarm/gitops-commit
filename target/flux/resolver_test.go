@@ -29,6 +29,8 @@ const (
 	remoteName = "remote"
 	remoteOCI  = "remote-oci"
 	teamA      = "team-a"
+	// listedID is the inventory id of ConfigMap team-a/listed.
+	listedID = "team-a_listed__ConfigMap"
 	// workloadKubeconfig is the kubeconfig Secret through which Flux applies
 	// to the workload cluster.
 	workloadKubeconfig = "workload-kubeconfig"
@@ -110,7 +112,7 @@ func client(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 // through a Secret of the same name in another namespace and
 // flux-system/identity through a ConfigMap, each listing the same ConfigMap.
 func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	listed := "team-a_listed__ConfigMap"
+	listed := listedID
 	oci := applyThrough(kustomization(fluxNS, remoteOCI, "oci", "./oci", []string{"team-a_oci__ConfigMap"}), secretRef(workloadKubeconfig))
 	oci.Object["spec"].(map[string]any)["sourceRef"] = map[string]any{kindKey: "OCIRepository", nameKey: "oci"}
 	objs := []runtime.Object{
@@ -459,7 +461,7 @@ func TestFluxReportsControllerTransformations(t *testing.T) {
 		"buildMetadata": []any{"originAnnotations"}, "components": []any{"../component"},
 	} {
 		t.Run(field, func(t *testing.T) {
-			kustomization := kustomization(fluxNS, agentsName, agentsName, "./apps", []string{"team-a_listed__ConfigMap"})
+			kustomization := kustomization(fluxNS, agentsName, agentsName, "./apps", []string{listedID})
 			require.NoError(t, unstructured.SetNestedField(kustomization.Object, value, "spec", field))
 			resolver := flux.NewResolver(client(kustomization, gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{branchKey: branch})))
 			resolved, err := resolver.ForObject(t.Context(), object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)))

@@ -153,6 +153,63 @@ func (f *Resolver) ControllerOf(ctx context.Context, obj *unstructured.Unstructu
 	return controller(ks)
 }
 
+// Applied returns the objects Kustomization namespace/name lists in its
+// inventory (status.inventory): what pruning deletes as their files leave
+// Git, and what Flux deletes with the Kustomization where its spec.prune
+// holds. Each object carries its apiVersion, kind, namespace and name, as
+// Flux reads them from the inventory. A Kustomization that does not exist
+// applies nothing; one that has recorded no inventory is
+// target.ErrUnconfirmed.
+func (f *Resolver) Applied(ctx context.Context, namespace, name string) ([]*unstructured.Unstructured, error) {
+	ks, err := f.kustomizations.Resource(KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
+	}
+	entries, recorded, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
+	if !recorded {
+		return nil, fmt.Errorf("%w: Kustomization %s/%s has recorded no inventory", target.ErrUnconfirmed, namespace, name)
+	}
+	objects := make([]*unstructured.Unstructured, 0, len(entries))
+	for _, e := range entries {
+		entry, _ := e.(map[string]any)
+		id, _ := entry["id"].(string)
+		version, _ := entry["v"].(string)
+		obj, err := inventoryObject(id, version)
+		if err != nil {
+			return nil, fmt.Errorf("Kustomization %s/%s: %w", namespace, name, err)
+		}
+		objects = append(objects, obj)
+	}
+	return objects, nil
+}
+
+// inventoryObject is the object an inventory entry names, parsed as
+// kustomize-controller parses it (fluxcd/cli-utils object.ParseObjMetadata):
+// id is namespace_name_group_kind, the namespace up to the first separator,
+// kind and group after the last two, the name in between with
+// colonTranscoded read as a colon; version is the entry's v.
+func inventoryObject(id, version string) (*unstructured.Unstructured, error) {
+	namespace, rest, ok := strings.Cut(id, "_")
+	last := strings.LastIndex(rest, "_")
+	if !ok || last == -1 || version == "" {
+		return nil, fmt.Errorf("inventory entry %q (version %q) is not namespace_name_group_kind", id, version)
+	}
+	rest, kind := rest[:last], rest[last+1:]
+	last = strings.LastIndex(rest, "_")
+	if last == -1 {
+		return nil, fmt.Errorf("inventory entry %q (version %q) is not namespace_name_group_kind", id, version)
+	}
+	name, group := rest[:last], rest[last+1:]
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: group, Version: version, Kind: kind})
+	obj.SetNamespace(namespace)
+	obj.SetName(strings.ReplaceAll(name, colonTranscoded, ":"))
+	return obj, nil
+}
+
 // resolve is ForObject with the Kustomization's spec.targetNamespace.
 func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) (resolved, error) {
 	c, err := f.ControllerOf(ctx, obj)

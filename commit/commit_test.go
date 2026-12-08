@@ -18,6 +18,7 @@ import (
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/dryrun"
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/gitops-commit/layout"
@@ -145,7 +146,7 @@ func fixture(t *testing.T, r resolver, files map[string]string) (*forgetest.Remo
 
 func committer(t *testing.T, r resolver, f commit.Forge, c *dynamicfake.FakeDynamicClient) *commit.Committer {
 	t.Helper()
-	cm, err := commit.New(commit.Config{Resolver: r, Cluster: c, Mapper: mapper(), Forge: f, FieldManager: writer})
+	cm, err := commit.New(commit.Config{Resolver: r, Cluster: dryrun.Checker{Client: c, Mapper: mapper(), FieldManager: writer}, Forge: f})
 	require.NoError(t, err)
 	return cm
 }

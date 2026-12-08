@@ -11,6 +11,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/dryrun"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/gitops-commit/manifest"
 	"github.com/giantswarm/gitops-commit/target/flux"
@@ -66,7 +67,7 @@ func TestCommitOnAnotherClusterGoesThroughItsKubeconfigSecret(t *testing.T) {
 				"workload/" + writer + "/kustomization.yaml": []byte("resources:\n  - settings.yaml\n"),
 				"workload/" + writer + "/settings.yaml":      []byte(settingsYAML("old")),
 			})
-			c, err := commit.New(commit.Config{Resolver: resolver, Cluster: cluster(""), Mapper: mapper(), Forge: remote, FieldManager: writer})
+			c, err := commit.New(commit.Config{Resolver: resolver, Cluster: dryrun.Checker{Client: cluster(""), Mapper: mapper(), FieldManager: writer}, Forge: remote})
 			require.NoError(t, err)
 			live := configMap(settings, nil)
 			live.SetLabels(map[string]string{flux.LabelName: tc.kustomization, flux.LabelNamespace: fluxNamespace})

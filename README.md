@@ -15,6 +15,7 @@ Go module that lands rendered files in GitOps repositories with the caller's ide
 - `forge`: the Git host: create commits and pull requests, then merge approved changes with the caller's identity on the Git host.
 - `forge/github`: the GitHub implementation of the Remote interface.
 - `forge/forgetest`: an in-process Remote for tests.
+- `dryrun/dryruntest`: a fake dynamic client that answers dry runs as the API server does, for tests.
 
 See the [development guide](docs/development.md) for package details and the [migration guide](docs/migration.md) for names that changed.
 

@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/manifest"
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
 	"github.com/giantswarm/gitops-commit/target/flux"
@@ -114,6 +116,14 @@ type ClusterPlan struct {
 	// removal's merge leaves the cluster's Kustomization on the installation:
 	// deleting it is the live step, and Flux then removes the cluster.
 	Prune bool
+	// Objects are the objects the plan's own files apply and remove, for the
+	// dry run (dryrun.Checker): the cluster's Kustomization as BuildCluster
+	// writes it, or the one RemoveCluster removes with Objects.Prune set to
+	// Prune. The
+	// caller adds its objects to Apply and, where Prune holds, the objects the
+	// cluster's Kustomization applies (flux.Resolver.Applied) to Remove: the
+	// Kustomization's own pruning deletes them with it.
+	Objects manifest.Change
 }
 
 // BuildCluster decides a new cluster's files against the base branch: the
@@ -153,7 +163,13 @@ func BuildCluster(ctx context.Context, r ClusterReader, c Cluster, write map[str
 	if err := b.clusterEntry(c, true); err != nil {
 		return nil, err
 	}
-	return c.plan(b.done()), nil
+	obj, err := object(ks)
+	if err != nil {
+		return nil, err
+	}
+	plan := c.plan(b.done())
+	plan.Objects.Apply = []*unstructured.Unstructured{obj}
+	return plan, nil
 }
 
 // RemoveCluster decides a cluster's removal against the base branch: every
@@ -183,7 +199,32 @@ func RemoveCluster(ctx context.Context, r ClusterReader, c Cluster) (*ClusterPla
 	if err := b.clusterEntry(c, false); err != nil {
 		return nil, err
 	}
-	return c.plan(b.done()), nil
+	plan := c.plan(b.done())
+	plan.Objects.Prune = plan.Prune
+	if ks != nil {
+		plan.Objects.Remove = []*unstructured.Unstructured{c.kustomizationObject()}
+	}
+	return plan, nil
+}
+
+// kustomizationObject identifies the cluster's Flux Kustomization.
+func (c Cluster) kustomizationObject() *unstructured.Unstructured {
+	namespace, name, _ := strings.Cut(c.Kustomization(), "/")
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion(flux.KustomizationGVR.GroupVersion().String())
+	obj.SetKind("Kustomization")
+	obj.SetNamespace(namespace)
+	obj.SetName(name)
+	return obj
+}
+
+// object is the object a rendered manifest holds.
+func object(raw []byte) (*unstructured.Unstructured, error) {
+	var content map[string]any
+	if err := yaml.Unmarshal(raw, &content); err != nil {
+		return nil, fmt.Errorf("layout: read a rendered manifest: %w", err)
+	}
+	return &unstructured.Unstructured{Object: content}, nil
 }
 
 func (c Cluster) plan(p *Plan) *ClusterPlan {

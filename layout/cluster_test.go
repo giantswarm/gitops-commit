@@ -140,6 +140,16 @@ func TestBuildCluster(t *testing.T) {
 			if plan.Kustomization != "default/mc1-clusters-wc1" || !plan.Prune {
 				t.Errorf("kustomization = %q, prune = %v", plan.Kustomization, plan.Prune)
 			}
+			if len(plan.Objects.Apply) != 1 || len(plan.Objects.Remove) != 0 {
+				t.Fatalf("objects = %+v, want the cluster's Kustomization applied", plan.Objects)
+			}
+			ks := plan.Objects.Apply[0]
+			if ks.GetKind() != "Kustomization" || ks.GetNamespace() != "default" || ks.GetName() != "mc1-clusters-wc1" {
+				t.Errorf("applied object = %s %s/%s", ks.GetKind(), ks.GetNamespace(), ks.GetName())
+			}
+			if path, _, _ := unstructured.NestedString(ks.Object, "spec", "path"); path != "./"+clusterDir {
+				t.Errorf("applied Kustomization builds %q, want the file's ./%s", path, clusterDir)
+			}
 
 			// A re-run against the merged files changes nothing.
 			merged := maps.Clone(base)
@@ -185,12 +195,18 @@ func TestRemoveCluster(t *testing.T) {
 			if plan.Prune != tc.prune || plan.Kustomization != "default/mc1-clusters-wc1" {
 				t.Errorf("prune = %v, kustomization = %q", plan.Prune, plan.Kustomization)
 			}
+			if plan.Objects.Prune != tc.prune || len(plan.Objects.Apply) != 0 || len(plan.Objects.Remove) != 1 {
+				t.Fatalf("objects = %+v, want the cluster's Kustomization removed, prune %v", plan.Objects, tc.prune)
+			}
+			if ks := plan.Objects.Remove[0]; ks.GetAPIVersion() != "kustomize.toolkit.fluxcd.io/v1" || ks.GetKind() != "Kustomization" || ks.GetNamespace() != "default" || ks.GetName() != "mc1-clusters-wc1" {
+				t.Errorf("removed object = %s %s %s/%s", ks.GetAPIVersion(), ks.GetKind(), ks.GetNamespace(), ks.GetName())
+			}
 		})
 	}
 
 	t.Run("already removed", func(t *testing.T) {
 		plan, err := RemoveCluster(t.Context(), seed(t, map[string][]byte{orgFile: []byte("x")}), cluster(t, true))
-		if err != nil || plan.Changed() {
+		if err != nil || plan.Changed() || len(plan.Objects.Remove) != 0 {
 			t.Fatalf("plan = %v, %v", plan, err)
 		}
 	})
