@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
@@ -350,6 +351,51 @@ func TestFluxForObject(t *testing.T) {
 			if ks.Namespace != fluxNS || ks.Name != wantKustomization || !ks.Prune || ks.SourceRef.Kind != flux.KindGitRepository {
 				t.Errorf("KustomizationOf = %+v, want %s/%s from a GitRepository with prune", ks, fluxNS, wantKustomization)
 			}
+		})
+	}
+}
+
+// Applies answers ForObject's verdict on the labels and stops before the
+// Kustomization's source: a source that gives no target, or whose read
+// fails, still applies the object.
+func TestFluxApplies(t *testing.T) {
+	workloadSecret := &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig}
+	for _, tc := range []struct {
+		name       string
+		kubeConfig *types.NamespacedName
+		obj        *unstructured.Unstructured
+		failSource bool
+		wantErr    error
+	}{
+		{name: "an object its Kustomization lists is applied", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName))},
+		{name: "a GitRepository that follows no branch still applies the object", obj: object("v1", "ConfigMap", teamA, "pinned", fluxLabels(fluxNS, "pinned"))},
+		{name: "a source other than git still applies the object", kubeConfig: workloadSecret, obj: object("v1", "ConfigMap", teamA, "oci", fluxLabels(fluxNS, remoteOCI))},
+		{name: "a GitRepository read that fails does not change the answer", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)), failSource: true},
+		{name: "forged labels are not applied", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "other")), wantErr: target.ErrNotApplied},
+		{name: "a Kustomization that does not prune kept the object", obj: object("v1", "ConfigMap", teamA, "left", fluxLabels(fluxNS, "keeper")), wantErr: target.ErrNotPruned},
+		{name: "a Kustomization with no recorded inventory leaves the labels unconfirmed", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "fresh")), wantErr: target.ErrUnconfirmed},
+		{name: "a Kustomization that is gone names a controller that is gone", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")), wantErr: target.ErrControllerNotFound},
+		{name: "an object a HelmRelease renders is rendered", obj: object("v1", "ConfigMap", teamA, "chart", map[string]any{flux.LabelHelmReleaseName: "web", flux.LabelHelmReleaseNamespace: teamA}), wantErr: target.ErrRendered},
+		{name: "on another cluster, a Kustomization that applies to its own cluster does not apply the object", kubeConfig: workloadSecret, obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)), wantErr: target.ErrNotApplied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cluster()
+			if tc.failSource {
+				c.PrependReactor("get", "gitrepositories", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("connection reset by peer")
+				})
+				if _, err := resolver(c, tc.kubeConfig).ForObject(context.Background(), tc.obj); err == nil {
+					t.Fatal("ForObject answered without its GitRepository")
+				}
+			}
+			err := resolver(c, tc.kubeConfig).Applies(context.Background(), tc.obj)
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("Applies = %v, want nil", err)
+				}
+				return
+			}
+			checkErr(t, err, tc.wantErr)
 		})
 	}
 }
