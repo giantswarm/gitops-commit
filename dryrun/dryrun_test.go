@@ -197,6 +197,14 @@ func TestCheckFailuresAreNotRefusals(t *testing.T) {
 			},
 			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap), object("ConfigMap", teamNamespace, "rbac")}},
 		},
+		"admission webhook without dry run support": {
+			errs:   map[string]error{existingConfigMap: apierrors.NewBadRequest(`admission webhook "validate.policy.example" does not support dry run`)},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}},
+		},
+		"bad request that no webhook denied": {
+			errs:   map[string]error{existingConfigMap: apierrors.NewBadRequest("the server rejected our request due to an error in our request")},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}},
+		},
 		"namespaced object without namespace": {
 			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", "", existingConfigMap)}},
 		},

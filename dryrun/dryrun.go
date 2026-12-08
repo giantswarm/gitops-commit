@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -26,10 +27,10 @@ import (
 )
 
 // ErrRefused is the cluster refusing at least one object of a change for the
-// caller's identity: RBAC (Forbidden) or admission (Forbidden, Invalid, or Bad
-// Request, the code the apiserver gives an admission webhook's denial that
-// sets none above 400). The error Check returns also wraps each refusal, so
-// apierrors.IsForbidden, IsInvalid or IsBadRequest holds for the first one.
+// caller's identity: RBAC (Forbidden), an admission policy (Forbidden or
+// Invalid) or an admission webhook's denial (the code the webhook chose). The
+// error Check returns also wraps each refusal, so apierrors.IsForbidden,
+// apierrors.ReasonForError and apierrors.APIStatus read the first one.
 var ErrRefused = errors.New("the cluster refuses the change")
 
 // Check dry-runs change with client, the caller's client, mapping each
@@ -108,7 +109,7 @@ func answer(action string, obj *unstructured.Unstructured, err error) outcome {
 	switch {
 	case err == nil:
 		return outcome{}
-	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
+	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || deniedByWebhook(err):
 		return outcome{refused: fmt.Errorf("%s %s: %w", action, describe.Object(obj), err)}
 	default:
 		return outcome{failed: fmt.Errorf("dry run %s %s: %w", action, describe.Object(obj), err)}
@@ -136,4 +137,18 @@ func resourceFor(client dynamic.Interface, mapper meta.RESTMapper, obj *unstruct
 		return nil, fmt.Errorf("dry run: %s has no namespace", describe.Object(obj))
 	}
 	return client.Resource(mapping.Resource).Namespace(obj.GetNamespace()), nil
+}
+
+// deniedByWebhook reports an admission webhook's denial. The API server keeps
+// the code the webhook chose, at least 400, and prefixes the message with
+// `admission webhook "<name>" denied the request` (k8s.io/apiserver's
+// webhook errors.ToStatusErr); a webhook that does not support dry run is a
+// 400 without that prefix, a failure to answer rather than a refusal.
+func deniedByWebhook(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	message := status.Status().Message
+	return strings.HasPrefix(message, `admission webhook "`) && strings.Contains(message, `" denied the request`)
 }
