@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
@@ -28,6 +29,8 @@ const (
 	remoteName = "remote"
 	remoteOCI  = "remote-oci"
 	teamA      = "team-a"
+	// listedID is the inventory id of ConfigMap team-a/listed.
+	listedID = "team-a_listed__ConfigMap"
 	// workloadKubeconfig is the kubeconfig Secret through which Flux applies
 	// to the workload cluster.
 	workloadKubeconfig = "workload-kubeconfig"
@@ -109,7 +112,7 @@ func client(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 // through a Secret of the same name in another namespace and
 // flux-system/identity through a ConfigMap, each listing the same ConfigMap.
 func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	listed := "team-a_listed__ConfigMap"
+	listed := listedID
 	oci := applyThrough(kustomization(fluxNS, remoteOCI, "oci", "./oci", []string{"team-a_oci__ConfigMap"}), secretRef(workloadKubeconfig))
 	oci.Object["spec"].(map[string]any)["sourceRef"] = map[string]any{kindKey: "OCIRepository", nameKey: "oci"}
 	objs := []runtime.Object{
@@ -354,6 +357,57 @@ func TestFluxForObject(t *testing.T) {
 	}
 }
 
+// ControllerOf answers ForObject's verdict on the labels and stops before
+// the Kustomization's source: a source that gives no target, or whose read
+// fails, still applies the object.
+func TestFluxControllerOf(t *testing.T) {
+	workloadSecret := &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig}
+	for _, tc := range []struct {
+		name       string
+		kubeConfig *types.NamespacedName
+		obj        *unstructured.Unstructured
+		failSource bool
+		want       string
+		wantErr    error
+	}{
+		{name: "an object its Kustomization lists is applied", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)), want: agentsName},
+		{name: "a GitRepository that follows no branch still applies the object", obj: object("v1", "ConfigMap", teamA, "pinned", fluxLabels(fluxNS, "pinned")), want: "pinned"},
+		{name: "a source other than git still applies the object", kubeConfig: workloadSecret, obj: object("v1", "ConfigMap", teamA, "oci", fluxLabels(fluxNS, remoteOCI)), want: remoteOCI},
+		{name: "a GitRepository read that fails does not change the answer", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)), failSource: true, want: agentsName},
+		{name: "forged labels are not applied", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "other")), wantErr: target.ErrNotApplied},
+		{name: "a Kustomization that does not prune kept the object", obj: object("v1", "ConfigMap", teamA, "left", fluxLabels(fluxNS, "keeper")), wantErr: target.ErrNotPruned},
+		{name: "a Kustomization with no recorded inventory leaves the labels unconfirmed", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "fresh")), wantErr: target.ErrUnconfirmed},
+		{name: "a Kustomization that is gone names a controller that is gone", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "gone")), wantErr: target.ErrControllerNotFound},
+		{name: "an object a HelmRelease renders is rendered", obj: object("v1", "ConfigMap", teamA, "chart", map[string]any{flux.LabelHelmReleaseName: "web", flux.LabelHelmReleaseNamespace: teamA}), wantErr: target.ErrRendered},
+		{name: "on another cluster, a Kustomization that applies to its own cluster does not apply the object", kubeConfig: workloadSecret, obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)), wantErr: target.ErrNotApplied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cluster()
+			if tc.failSource {
+				c.PrependReactor("get", "gitrepositories", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("connection reset by peer")
+				})
+				if _, err := resolver(c, tc.kubeConfig).ForObject(t.Context(), tc.obj); err == nil {
+					t.Fatal("ForObject answered without its GitRepository")
+				}
+			}
+			got, err := resolver(c, tc.kubeConfig).ControllerOf(t.Context(), tc.obj)
+			if tc.wantErr != nil {
+				checkErr(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, fluxNS+"/"+tc.want, got.Object.GetNamespace()+"/"+got.Object.GetName())
+			if tc.failSource {
+				return
+			}
+			if full, err := resolver(c, tc.kubeConfig).ForObject(t.Context(), tc.obj); err == nil {
+				require.Equal(t, full.Controller, got)
+			}
+		})
+	}
+}
+
 func TestFluxForNamespace(t *testing.T) {
 	moved := kustomization(fluxNS, "moved", agentsName, "./moved", []string{"_team-c__Namespace"})
 	moved.Object["spec"].(map[string]any)["targetNamespace"] = "elsewhere"
@@ -407,7 +461,7 @@ func TestFluxReportsControllerTransformations(t *testing.T) {
 		"buildMetadata": []any{"originAnnotations"}, "components": []any{"../component"},
 	} {
 		t.Run(field, func(t *testing.T) {
-			kustomization := kustomization(fluxNS, agentsName, agentsName, "./apps", []string{"team-a_listed__ConfigMap"})
+			kustomization := kustomization(fluxNS, agentsName, agentsName, "./apps", []string{listedID})
 			require.NoError(t, unstructured.SetNestedField(kustomization.Object, value, "spec", field))
 			resolver := flux.NewResolver(client(kustomization, gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{branchKey: branch})))
 			resolved, err := resolver.ForObject(t.Context(), object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)))

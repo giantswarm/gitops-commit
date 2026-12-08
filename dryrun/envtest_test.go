@@ -148,8 +148,8 @@ func (c *envtestCluster) waitForPolicies(ctx context.Context) error {
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		granted := Check(ctx, client, mapper, fieldManager, manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", "")}})
-		blocked := Check(ctx, client, mapper, fieldManager, manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", blockedKey)}})
+		granted := (Checker{Client: client, Mapper: mapper, FieldManager: fieldManager}).Check(ctx, manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", "")}})
+		blocked := (Checker{Client: client, Mapper: mapper, FieldManager: fieldManager}).Check(ctx, manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{configMap(teamNamespace, "probe", blockedKey)}})
 		if granted == nil && errors.Is(blocked, ErrRefused) {
 			return nil
 		}
@@ -210,7 +210,7 @@ func TestEnvtestCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = Check(t.Context(), client, mapper, fieldManager, test.change)
+			err = (Checker{Client: client, Mapper: mapper, FieldManager: fieldManager}).Check(t.Context(), test.change)
 			switch {
 			case test.incomplete && !apierrors.IsNotFound(err):
 				t.Fatalf("Check: %v, want missing namespace", err)

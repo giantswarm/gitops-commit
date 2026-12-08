@@ -3,6 +3,7 @@ package dryrun
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -98,7 +99,7 @@ func TestCheckDryRunsEveryObjectAsSent(t *testing.T) {
 		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "old")},
 	}
 
-	if err := Check(t.Context(), client, testMapper(), fieldManager, change); err != nil {
+	if err := (Checker{Client: client, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), change); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
 
@@ -135,20 +136,23 @@ func TestCheckNamesEveryRefusal(t *testing.T) {
 	client, calls := recorder(t, map[string]error{
 		"rbac":      apierrors.NewForbidden(configMaps.GroupResource(), "rbac", errors.New("no binding")),
 		"admission": apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "admission", nil),
+		// An admission webhook's denial, as the apiserver returns one whose
+		// webhook sets no code: 400 and no reason.
+		"webhook": &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusBadRequest, Message: `admission webhook "validate.policy.example" denied the request: serviceAccountName is required`}},
 	})
 	change := manifest.Change{Prune: true,
-		Apply:  []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "rbac"), object("ConfigMap", teamNamespace, "fine")},
+		Apply:  []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "rbac"), object("ConfigMap", teamNamespace, "fine"), object("ConfigMap", teamNamespace, "webhook")},
 		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "admission")},
 	}
 
-	err := Check(t.Context(), client, testMapper(), fieldManager, change)
+	err := (Checker{Client: client, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), change)
 	if !errors.Is(err, ErrRefused) {
 		t.Fatalf("Check: %v, want ErrRefused", err)
 	}
 	if !apierrors.IsForbidden(err) {
 		t.Errorf("Check: %v, want the Forbidden refusal wrapped", err)
 	}
-	for _, want := range []string{"apply ConfigMap team/rbac", "prune ConfigMap team/admission"} {
+	for _, want := range []string{"apply ConfigMap team/rbac", "apply ConfigMap team/webhook", "prune ConfigMap team/admission"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Check: %v, want it to name %q", err, want)
 		}
@@ -156,7 +160,7 @@ func TestCheckNamesEveryRefusal(t *testing.T) {
 	if strings.Contains(err.Error(), "fine") {
 		t.Errorf("Check: %v names an accepted object", err)
 	}
-	if len(*calls) != 3 {
+	if len(*calls) != 4 {
 		t.Errorf("got %d requests, want every object checked", len(*calls))
 	}
 }
@@ -168,7 +172,7 @@ func TestCheckPassesWhatIsGone(t *testing.T) {
 	change := manifest.Change{Prune: true,
 		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "gone")},
 	}
-	if err := Check(t.Context(), client, testMapper(), fieldManager, change); err != nil {
+	if err := (Checker{Client: client, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), change); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
 }
@@ -193,6 +197,14 @@ func TestCheckFailuresAreNotRefusals(t *testing.T) {
 			},
 			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap), object("ConfigMap", teamNamespace, "rbac")}},
 		},
+		"admission webhook without dry run support": {
+			errs:   map[string]error{existingConfigMap: apierrors.NewBadRequest(`admission webhook "validate.policy.example" does not support dry run`)},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}},
+		},
+		"bad request that no webhook denied": {
+			errs:   map[string]error{existingConfigMap: apierrors.NewBadRequest("the server rejected our request due to an error in our request")},
+			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}},
+		},
 		"namespaced object without namespace": {
 			change: manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", "", existingConfigMap)}},
 		},
@@ -208,7 +220,7 @@ func TestCheckFailuresAreNotRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, _ := recorder(t, test.errs)
-			err := Check(t.Context(), client, testMapper(), fieldManager, test.change)
+			err := (Checker{Client: client, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), test.change)
 			if err == nil || errors.Is(err, ErrRefused) {
 				t.Fatalf("Check: %v, want a failure without ErrRefused", err)
 			}
@@ -220,9 +232,9 @@ func TestCheckRequiresItsInputs(t *testing.T) {
 	client, calls := recorder(t, nil)
 	change := manifest.Change{Prune: true, Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, existingConfigMap)}}
 	for name, err := range map[string]error{
-		"no client":        Check(t.Context(), nil, testMapper(), fieldManager, change),
-		"no mapper":        Check(t.Context(), client, nil, fieldManager, change),
-		"no field manager": Check(t.Context(), client, testMapper(), "", change),
+		"no client":        (Checker{Client: nil, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), change),
+		"no mapper":        (Checker{Client: client, Mapper: nil, FieldManager: fieldManager}).Check(t.Context(), change),
+		"no field manager": (Checker{Client: client, Mapper: testMapper(), FieldManager: ""}).Check(t.Context(), change),
 	} {
 		if err == nil {
 			t.Errorf("%s: Check passed", name)
@@ -237,7 +249,7 @@ func TestCheckDoesNotDeleteWhenPruningIsDisabled(t *testing.T) {
 	client, calls := recorder(t, map[string]error{
 		"retained": apierrors.NewForbidden(configMaps.GroupResource(), "retained", errors.New("no delete permission")),
 	})
-	err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{
+	err := (Checker{Client: client, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), manifest.Change{
 		Remove: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "retained")},
 	})
 	if err != nil || len(*calls) != 0 {
@@ -250,7 +262,7 @@ func TestCheckKeepsRefusalsBesideFailures(t *testing.T) {
 		"unavailable": apierrors.NewInternalError(errors.New("unavailable")),
 		"denied":      apierrors.NewForbidden(configMaps.GroupResource(), "denied", errors.New("no binding")),
 	})
-	err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{Prune: true,
+	err := (Checker{Client: client, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), manifest.Change{Prune: true,
 		Apply: []*unstructured.Unstructured{object("ConfigMap", teamNamespace, "unavailable"), object("ConfigMap", teamNamespace, "denied")},
 	})
 	if err == nil || errors.Is(err, ErrRefused) {
@@ -271,7 +283,7 @@ func TestCheckPreservesControllerSettingsAndDropsTracking(t *testing.T) {
 		"kustomize.toolkit.fluxcd.io/prune": "disabled",
 	})
 	applied.Object["status"] = map[string]any{"phase": "Ready"}
-	if err := Check(t.Context(), client, testMapper(), fieldManager, manifest.Change{Apply: []*unstructured.Unstructured{applied}}); err != nil {
+	if err := (Checker{Client: client, Mapper: testMapper(), FieldManager: fieldManager}).Check(t.Context(), manifest.Change{Apply: []*unstructured.Unstructured{applied}}); err != nil {
 		t.Fatal(err)
 	}
 	sent := (*calls)[0].sent

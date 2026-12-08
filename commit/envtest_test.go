@@ -116,7 +116,7 @@ func (s *envtestServer) waitForRBAC(ctx context.Context) error {
 	probe := manifest.Change{Apply: []*unstructured.Unstructured{configMap("probe", nil)}}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		err := dryrun.Check(ctx, client, mapper, writer, probe)
+		err := (dryrun.Checker{Client: client, Mapper: mapper, FieldManager: writer}).Check(ctx, probe)
 		if err == nil {
 			return nil
 		}
@@ -162,7 +162,7 @@ func TestEnvtestCommitDryRunsAsTheCaller(t *testing.T) {
 			client, mapper, err := apiServer.caller(tc.caller)
 			require.NoError(t, err)
 			remote, _ := fixture(t, resolver{objects: map[string]outcome{settings: applied()}}, nil)
-			c, err := commit.New(commit.Config{Resolver: resolver{objects: map[string]outcome{settings: applied()}}, Cluster: client, Mapper: mapper, Forge: remote, FieldManager: writer})
+			c, err := commit.New(commit.Config{Resolver: resolver{objects: map[string]outcome{settings: applied()}}, Cluster: dryrun.Checker{Client: client, Mapper: mapper, FieldManager: writer}, Forge: remote})
 			require.NoError(t, err)
 			result, err := c.Commit(t.Context(), tc.request)
 			if !tc.refused {

@@ -14,25 +14,53 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/restmapper"
 
 	"github.com/giantswarm/gitops-commit/internal/describe"
 	"github.com/giantswarm/gitops-commit/manifest"
 )
 
 // ErrRefused is the cluster refusing at least one object of a change for the
-// caller's identity: RBAC (Forbidden) or admission (Forbidden or Invalid). The error
-// Check returns also wraps each refusal, so apierrors.IsForbidden and
-// apierrors.IsInvalid hold for the first one.
+// caller's identity: RBAC (Forbidden), an admission policy (Forbidden or
+// Invalid) or an admission webhook's denial (the code the webhook chose). The
+// error Check returns also wraps each refusal, so apierrors.IsForbidden,
+// apierrors.ReasonForError and apierrors.APIStatus read the first one.
 var ErrRefused = errors.New("the cluster refuses the change")
 
-// Check dry-runs change with client, the caller's client, mapping each
-// object's kind with mapper. fieldManager names the server-side apply.
+// Checker asks one cluster whether it accepts changes from one caller.
+type Checker struct {
+	// Client is the caller's dynamic client.
+	Client dynamic.Interface
+	// Mapper maps the objects' kinds to resources.
+	Mapper meta.RESTMapper
+	// FieldManager names the server-side apply.
+	FieldManager string
+}
+
+// NewChecker returns a Checker whose Mapper reads the cluster's discovery,
+// cached for the Checker's lifetime and refreshed when a kind is not found.
+func NewChecker(client dynamic.Interface, discoveryClient discovery.DiscoveryInterface, fieldManager string) Checker {
+	return Checker{Client: client, Mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(discoveryClient)), FieldManager: fieldManager}
+}
+
+// Validate reports a Checker without its client, mapper or field manager.
+func (c Checker) Validate() error {
+	if c.Client == nil || c.Mapper == nil || c.FieldManager == "" {
+		return errors.New("dry run: client, REST mapper and field manager are required")
+	}
+	return nil
+}
+
+// Check dry-runs change with the caller's client.
 //
 // It returns nil when the cluster accepts every object, and an error wrapping
 // ErrRefused that names each refused object otherwise. A namespace that does
@@ -44,17 +72,17 @@ var ErrRefused = errors.New("the cluster refuses the change")
 //
 // Applied objects pass through manifest.Desired, as do the files rendered
 // for Git. File removals are checked as deletions only when change.Prune is true.
-func Check(ctx context.Context, client dynamic.Interface, mapper meta.RESTMapper, fieldManager string, change manifest.Change) error {
-	if client == nil || mapper == nil || fieldManager == "" {
-		return errors.New("dry run: client, REST mapper and field manager are required")
+func (c Checker) Check(ctx context.Context, change manifest.Change) error {
+	if err := c.Validate(); err != nil {
+		return err
 	}
 	var refusals, failures []error
 	for _, obj := range change.Apply {
-		collect(&refusals, &failures, apply(ctx, client, mapper, fieldManager, obj))
+		collect(&refusals, &failures, apply(ctx, c.Client, c.Mapper, c.FieldManager, obj))
 	}
 	if change.Prune {
 		for _, obj := range change.Remove {
-			collect(&refusals, &failures, prune(ctx, client, mapper, obj))
+			collect(&refusals, &failures, prune(ctx, c.Client, c.Mapper, obj))
 		}
 	}
 	if len(failures) > 0 {
@@ -107,7 +135,7 @@ func answer(action string, obj *unstructured.Unstructured, err error) outcome {
 	switch {
 	case err == nil:
 		return outcome{}
-	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err):
+	case apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || deniedByWebhook(err):
 		return outcome{refused: fmt.Errorf("%s %s: %w", action, describe.Object(obj), err)}
 	default:
 		return outcome{failed: fmt.Errorf("dry run %s %s: %w", action, describe.Object(obj), err)}
@@ -135,4 +163,18 @@ func resourceFor(client dynamic.Interface, mapper meta.RESTMapper, obj *unstruct
 		return nil, fmt.Errorf("dry run: %s has no namespace", describe.Object(obj))
 	}
 	return client.Resource(mapping.Resource).Namespace(obj.GetNamespace()), nil
+}
+
+// deniedByWebhook reports an admission webhook's denial. The API server keeps
+// the code the webhook chose, at least 400, and prefixes the message with
+// `admission webhook "<name>" denied the request` (k8s.io/apiserver's
+// webhook errors.ToStatusErr); a webhook that does not support dry run is a
+// 400 without that prefix, a failure to answer rather than a refusal.
+func deniedByWebhook(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	message := status.Status().Message
+	return strings.HasPrefix(message, `admission webhook "`) && strings.Contains(message, `" denied the request`)
 }

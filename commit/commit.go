@@ -16,9 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/giantswarm/gitops-commit/dryrun"
 	"github.com/giantswarm/gitops-commit/forge"
@@ -37,7 +35,7 @@ type Forge interface {
 	forge.RepositoryAccess
 }
 
-// Config supplies a Committer's clients, resolver and apply field manager.
+// Config supplies a Committer's resolver and the caller's cluster and Git host.
 //
 // Cluster and Forge must act as the same caller: the dry run proves that the
 // cluster accepts the change from the identity Cluster carries, and says
@@ -46,14 +44,11 @@ type Forge interface {
 type Config struct {
 	// Resolver finds where each object's file lives.
 	Resolver target.Resolver
-	// Cluster is the caller's dynamic client of the cluster the objects live
-	// on, and Mapper maps their kinds to resources.
-	Cluster dynamic.Interface
-	Mapper  meta.RESTMapper
+	// Cluster dry-runs each part as the caller on the cluster the objects
+	// live on (dryrun.NewChecker).
+	Cluster dryrun.Checker
 	// Forge is the Git host with the caller's identity.
 	Forge Forge
-	// FieldManager names the dry run's server-side apply.
-	FieldManager string
 }
 
 // Committer plans and opens pull requests for Kubernetes object changes.
@@ -63,8 +58,11 @@ type Committer struct {
 
 // New returns a Committer; every field of config is required.
 func New(config Config) (*Committer, error) {
-	if config.Resolver == nil || config.Cluster == nil || config.Mapper == nil || config.Forge == nil || config.FieldManager == "" {
-		return nil, errors.New("commit: resolver, cluster client, REST mapper, forge and field manager are required")
+	if config.Resolver == nil || config.Forge == nil {
+		return nil, errors.New("commit: resolver and forge are required")
+	}
+	if err := config.Cluster.Validate(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
 	}
 	return &Committer{config: config}, nil
 }
@@ -171,7 +169,7 @@ func (c *Committer) Commit(ctx context.Context, request Request) (Result, error)
 	result := Result{Parts: make([]PartResult, len(request.Parts))}
 	for i, part := range request.Parts {
 		part.Change.Prune = targets[i].Controller.Prunes
-		if err := dryrun.Check(ctx, c.config.Cluster, c.config.Mapper, c.config.FieldManager, part.Change); err != nil {
+		if err := c.config.Cluster.Check(ctx, part.Change); err != nil {
 			return Result{}, fromDryRun(err)
 		}
 		plan, err := c.plan(ctx, part, targets[i], baseSHA)
@@ -183,9 +181,6 @@ func (c *Committer) Commit(ctx context.Context, request Request) (Result, error)
 	changes, err := disjoint(result.Parts)
 	if err != nil || request.DryRun || len(changes) == 0 {
 		return result, err
-	}
-	for i := range changes {
-		changes[i].BaseSHA = baseSHA
 	}
 	pr, err := forge.OpenOne(ctx, c.config.Forge, request.BranchPrefix, forge.Request{Title: request.Title, Body: request.Body}, changes)
 	result.PullRequest = pr
@@ -264,7 +259,7 @@ func (c *Committer) plan(ctx context.Context, part Part, resolvedTarget target.T
 		file, _ := dir.FileOf(object, part.FileName)
 		objects[file] = object
 	}
-	plan, err := layout.Build(ctx, revisionReader{Reader: c.config.Forge, revision: baseSHA}, dir, write, remove, layout.WithoutTransformations())
+	plan, err := layout.Build(ctx, c.config.Forge, dir, write, remove, layout.AtRevision(baseSHA), layout.WithoutTransformations())
 	if err != nil {
 		if errors.Is(err, layout.ErrUnsupportedKustomization) {
 			refusal := invalid("%v", err)
@@ -321,15 +316,6 @@ func (c *Committer) checkObjectFile(ctx context.Context, location provenance.Loc
 		return refuse(ReasonObjectFileMismatch, http.StatusConflict, err, "%s on %s: %v: use a file that explicitly defines only this object", file, where(location), err)
 	}
 	return nil
-}
-
-type revisionReader struct {
-	forge.Reader
-	revision string
-}
-
-func (r revisionReader) ReadFile(ctx context.Context, repository provenance.Repository, _, file string) ([]byte, error) {
-	return r.Reader.ReadFile(ctx, repository, r.revision, file)
 }
 
 func disjoint(parts []PartResult) ([]forge.Change, error) {

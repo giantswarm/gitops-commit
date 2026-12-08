@@ -105,6 +105,9 @@ type Plan struct {
 	Files []File
 
 	changes map[string][]byte
+	// revision is the commit Build read, AtRevision's; empty for the
+	// branch's head when Build ran.
+	revision string
 }
 
 // Changed reports whether the plan writes or removes anything.
@@ -112,7 +115,10 @@ func (p *Plan) Changed() bool { return len(p.changes) > 0 }
 
 // Change is the plan as forge.Open takes it: the written files with their
 // content, the removed ones nil, and the added ones in Added, so that a file
-// that landed on the base since Build read it is not overwritten.
+// that landed on the base since Build read it is not overwritten. A plan
+// built AtRevision sets BaseSHA to that commit, so its branch starts where
+// the plan read and a change the base got meanwhile is a conflict in the
+// pull request, never overwritten.
 func (p *Plan) Change() forge.Change {
 	var added []string
 	for _, f := range p.Files {
@@ -120,7 +126,7 @@ func (p *Plan) Change() forge.Change {
 			added = append(added, f.Path)
 		}
 	}
-	return forge.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes), Added: added}
+	return forge.Change{Location: p.Directory.Location, Files: maps.Clone(p.changes), Added: added, BaseSHA: p.revision}
 }
 
 // SecretError refuses secret files the repository cannot take encrypted:
@@ -143,6 +149,7 @@ type options struct {
 	replace      map[string]bool
 	encrypted    map[string]bool
 	noTransforms bool
+	revision     string
 }
 
 // ErrUnsupportedKustomization refuses settings outside the resource-only
@@ -153,6 +160,15 @@ var ErrUnsupportedKustomization = errors.New("Kustomization settings are unsuppo
 // Kustomization to contain only resource entries and document metadata.
 func WithoutTransformations() Option {
 	return func(options *options) { options.noTransforms = true }
+}
+
+// AtRevision makes Build read every file at sha, a commit of the directory's
+// branch (forge.HeadReader.Head), instead of the branch's head when each read
+// runs, and Plan.Change carry sha as forge.Change.BaseSHA. A caller planning
+// several directories of one repository resolves the head once and passes it
+// to each: forge.Open takes one BaseSHA per repository.
+func AtRevision(sha string) Option {
+	return func(options *options) { options.revision = sha }
 }
 
 // ErrEncryptedFile refuses a ready-encrypted file that does not fit its
@@ -243,6 +259,7 @@ func Build(ctx context.Context, r forge.Reader, dir Directory, write map[string]
 	for _, opt := range opts {
 		opt(&b.opts)
 	}
+	b.plan.revision = b.opts.revision
 	if b.opts.noTransforms {
 		if err := b.checkTransformations(); err != nil {
 			return nil, err
@@ -321,12 +338,17 @@ func (b *builder) done() *Plan {
 	return b.plan
 }
 
-// read is a file at the base branch, nil when the branch does not carry it.
+// read is a file at the base (AtRevision's commit, or the branch's head),
+// nil when the base does not carry it.
 func (b *builder) read(p string) ([]byte, error) {
 	if raw, ok := b.base[p]; ok {
 		return raw, nil
 	}
-	raw, err := b.r.ReadFile(b.ctx, b.dir.Repository, b.dir.Branch, p)
+	ref := b.dir.Branch
+	if b.opts.revision != "" {
+		ref = b.opts.revision
+	}
+	raw, err := b.r.ReadFile(b.ctx, b.dir.Repository, ref, p)
 	if errors.Is(err, forge.ErrFileNotFound) {
 		raw, err = nil, nil
 	}
