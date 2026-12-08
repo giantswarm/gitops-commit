@@ -108,66 +108,58 @@ func (f *Resolver) ForObject(ctx context.Context, obj *unstructured.Unstructured
 	return r.Target, err
 }
 
-// Applies reports whether the Kustomization obj's labels name applies obj:
-// nil when it applies to obj's cluster and lists obj in its inventory, else
-// the error ForObject answers for those labels. It does not read the
-// Kustomization's source, so a source that gives no commit target, or that
-// cannot be read, does not change its answer: it answers who applies obj,
-// not where obj's file goes.
-func (f *Resolver) Applies(ctx context.Context, obj *unstructured.Unstructured) error {
-	_, err := f.listing(ctx, obj)
-	return err
-}
-
-// resolve is ForObject with the Kustomization's spec.targetNamespace.
-func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) (resolved, error) {
-	ks, err := f.listing(ctx, obj)
-	if err != nil {
-		return resolved{}, err
-	}
-	return f.target(ctx, ks)
-}
-
-// listing is the Kustomization that obj's labels name, applies to obj's
-// cluster and lists obj in its inventory (Applies).
-func (f *Resolver) listing(ctx context.Context, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+// ControllerOf returns the Kustomization that applies obj: the one obj's
+// labels name, when it applies to obj's cluster and lists obj in its
+// inventory. It stops before the Kustomization's source, so a source that
+// gives no commit target, or that cannot be read, does not change the answer.
+// Otherwise the error is the one ForObject returns for those labels.
+func (f *Resolver) ControllerOf(ctx context.Context, obj *unstructured.Unstructured) (target.Controller, error) {
 	what := describe.Object(obj)
 	labels := obj.GetLabels()
 	name, namespace := labels[LabelName], labels[LabelNamespace]
 	if name == "" || namespace == "" {
 		if release := labels[LabelHelmReleaseName]; release != "" {
-			return nil, fmt.Errorf("%w: HelmRelease %s/%s renders %s", target.ErrRendered, labels[LabelHelmReleaseNamespace], release, what)
+			return target.Controller{}, fmt.Errorf("%w: HelmRelease %s/%s renders %s", target.ErrRendered, labels[LabelHelmReleaseNamespace], release, what)
 		}
-		return nil, fmt.Errorf("%w: %s carries no %s and %s labels", target.ErrNotApplied, what, LabelName, LabelNamespace)
+		return target.Controller{}, fmt.Errorf("%w: %s carries no %s and %s labels", target.ErrNotApplied, what, LabelName, LabelNamespace)
 	}
 	if f.kubeConfig != nil && namespace != f.kubeConfig.Namespace {
-		return nil, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which cannot apply through Secret %s: a Kustomization's spec.kubeConfig names a Secret in its own namespace", target.ErrNotApplied, what, namespace, name, f.kubeConfig)
+		return target.Controller{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which cannot apply through Secret %s: a Kustomization's spec.kubeConfig names a Secret in its own namespace", target.ErrNotApplied, what, namespace, name, f.kubeConfig)
 	}
 	ks, err := f.kustomizations.Resource(KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", target.ErrControllerNotFound, what, namespace, name)
+		return target.Controller{}, fmt.Errorf("%w: %s is labelled as applied by Kustomization %s/%s, which does not exist", target.ErrControllerNotFound, what, namespace, name)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
+		return target.Controller{}, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
 	}
 	if err := f.appliesHere(ks, what); err != nil {
-		return nil, err
+		return target.Controller{}, err
 	}
 	entries, recorded, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
 	if !recorded {
-		return nil, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, has recorded no inventory", target.ErrUnconfirmed, namespace, name, what)
+		return target.Controller{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, has recorded no inventory", target.ErrUnconfirmed, namespace, name, what)
 	}
 	if ambiguous(obj) {
-		return nil, fmt.Errorf("%w: the name of %s contains %q, which Flux's inventory also uses for a colon in an RBAC name", target.ErrUnconfirmed, what, colonTranscoded)
+		return target.Controller{}, fmt.Errorf("%w: the name of %s contains %q, which Flux's inventory also uses for a colon in an RBAC name", target.ErrUnconfirmed, what, colonTranscoded)
 	}
 	if !lists(entries, obj) {
 		reason := target.ErrNotApplied
 		if prune, _, _ := unstructured.NestedBool(ks.Object, "spec", "prune"); !prune || pruneOff(obj) {
 			reason = target.ErrNotPruned
 		}
-		return nil, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", reason, namespace, name, what)
+		return target.Controller{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", reason, namespace, name, what)
 	}
-	return ks, nil
+	return controller(ks)
+}
+
+// resolve is ForObject with the Kustomization's spec.targetNamespace.
+func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) (resolved, error) {
+	c, err := f.ControllerOf(ctx, obj)
+	if err != nil {
+		return resolved{}, err
+	}
+	return f.target(ctx, c)
 }
 
 // ForNamespace implements Resolver: the target of the Namespace object
@@ -219,11 +211,27 @@ type resolved struct {
 	targetNamespace string
 }
 
-// target follows the Kustomization ks to its GitRepository and resolves the
+// controller is the target.Controller of the Kustomization ks.
+func controller(ks *unstructured.Unstructured) (target.Controller, error) {
+	k, err := KustomizationOf(target.Controller{Object: ks})
+	if err != nil {
+		return target.Controller{}, err
+	}
+	transforms := false
+	for _, field := range []string{"commonMetadata", "postBuild", "namePrefix", "nameSuffix", "patches", "images", "targetNamespace", "buildMetadata", "components"} {
+		if value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field); found && value != nil {
+			transforms = true
+			break
+		}
+	}
+	return target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms}, nil
+}
+
+// target follows the Kustomization c to its GitRepository and resolves the
 // location.
-func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (resolved, error) {
+func (f *Resolver) target(ctx context.Context, c target.Controller) (resolved, error) {
 	var flux Objects
-	if err := flux.Add(ks.Object); err != nil {
+	if err := flux.Add(c.Object.Object); err != nil {
 		return resolved{}, err
 	}
 	k := flux.Kustomizations[0]
@@ -247,15 +255,8 @@ func (f *Resolver) target(ctx context.Context, ks *unstructured.Unstructured) (r
 	if err != nil {
 		return resolved{}, err
 	}
-	targetNamespace, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
-	transforms := false
-	for _, field := range []string{"commonMetadata", "postBuild", "namePrefix", "nameSuffix", "patches", "images", "targetNamespace", "buildMetadata", "components"} {
-		if value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field); found && value != nil {
-			transforms = true
-			break
-		}
-	}
-	return resolved{Target: target.Target{Location: loc, Controller: target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms}}, targetNamespace: targetNamespace}, nil
+	targetNamespace, _, _ := unstructured.NestedString(c.Object.Object, "spec", "targetNamespace")
+	return resolved{Target: target.Target{Location: loc, Controller: c}, targetNamespace: targetNamespace}, nil
 }
 
 // pruneOff reports whether obj opts out of pruning with the prune label or
