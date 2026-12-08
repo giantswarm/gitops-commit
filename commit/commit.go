@@ -16,9 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/giantswarm/gitops-commit/dryrun"
 	"github.com/giantswarm/gitops-commit/forge"
@@ -37,7 +35,7 @@ type Forge interface {
 	forge.RepositoryAccess
 }
 
-// Config supplies a Committer's clients, resolver and apply field manager.
+// Config supplies a Committer's resolver and the caller's cluster and Git host.
 //
 // Cluster and Forge must act as the same caller: the dry run proves that the
 // cluster accepts the change from the identity Cluster carries, and says
@@ -46,14 +44,11 @@ type Forge interface {
 type Config struct {
 	// Resolver finds where each object's file lives.
 	Resolver target.Resolver
-	// Cluster is the caller's dynamic client of the cluster the objects live
-	// on, and Mapper maps their kinds to resources.
-	Cluster dynamic.Interface
-	Mapper  meta.RESTMapper
+	// Cluster dry-runs each part as the caller on the cluster the objects
+	// live on (dryrun.NewChecker).
+	Cluster dryrun.Checker
 	// Forge is the Git host with the caller's identity.
 	Forge Forge
-	// FieldManager names the dry run's server-side apply.
-	FieldManager string
 }
 
 // Committer plans and opens pull requests for Kubernetes object changes.
@@ -63,8 +58,11 @@ type Committer struct {
 
 // New returns a Committer; every field of config is required.
 func New(config Config) (*Committer, error) {
-	if config.Resolver == nil || config.Cluster == nil || config.Mapper == nil || config.Forge == nil || config.FieldManager == "" {
-		return nil, errors.New("commit: resolver, cluster client, REST mapper, forge and field manager are required")
+	if config.Resolver == nil || config.Forge == nil {
+		return nil, errors.New("commit: resolver and forge are required")
+	}
+	if err := config.Cluster.Validate(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
 	}
 	return &Committer{config: config}, nil
 }
@@ -171,7 +169,7 @@ func (c *Committer) Commit(ctx context.Context, request Request) (Result, error)
 	result := Result{Parts: make([]PartResult, len(request.Parts))}
 	for i, part := range request.Parts {
 		part.Change.Prune = targets[i].Controller.Prunes
-		if err := dryrun.Check(ctx, c.config.Cluster, c.config.Mapper, c.config.FieldManager, part.Change); err != nil {
+		if err := c.config.Cluster.Check(ctx, part.Change); err != nil {
 			return Result{}, fromDryRun(err)
 		}
 		plan, err := c.plan(ctx, part, targets[i], baseSHA)

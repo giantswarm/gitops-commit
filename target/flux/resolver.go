@@ -133,7 +133,7 @@ func (f *Resolver) ControllerOf(ctx context.Context, obj *unstructured.Unstructu
 	if err != nil {
 		return target.Controller{}, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
 	}
-	if err := f.appliesHere(ks, what); err != nil {
+	if err := f.appliesHere(ks, fmt.Sprintf("Kustomization %s/%s, named by the labels of %s,", namespace, name, what)); err != nil {
 		return target.Controller{}, err
 	}
 	entries, recorded, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
@@ -151,6 +151,81 @@ func (f *Resolver) ControllerOf(ctx context.Context, obj *unstructured.Unstructu
 		return target.Controller{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", reason, namespace, name, what)
 	}
 	return controller(ks)
+}
+
+// Inventory returns the objects Kustomization namespace/name lists in its
+// inventory (status.inventory), as kustomize-controller reads it to prune and
+// garbage-collect (inventory.ListMetaInventory): each object carries the
+// entry's apiVersion, kind, namespace and name. Whether Flux deletes them is
+// the Kustomization's spec.prune, spec.deletionPolicy and each object's
+// kustomize.toolkit.fluxcd.io/prune label or annotation, which the caller
+// reads. A Kustomization that does not exist lists nothing. One that has
+// recorded no inventory is target.ErrUnconfirmed, and one that applies to
+// another cluster than the objects' (spec.kubeConfig, as for ControllerOf)
+// is target.ErrNotApplied: its objects live on a cluster the caller does not
+// check.
+func (f *Resolver) Inventory(ctx context.Context, namespace, name string) ([]*unstructured.Unstructured, error) {
+	ks, err := f.kustomizations.Resource(KustomizationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get Kustomization %s/%s: %w", namespace, name, err)
+	}
+	if err := f.appliesHere(ks, fmt.Sprintf("Kustomization %s/%s", namespace, name)); err != nil {
+		return nil, err
+	}
+	entries, recorded, _ := unstructured.NestedSlice(ks.Object, "status", "inventory", "entries")
+	if !recorded {
+		return nil, fmt.Errorf("%w: Kustomization %s/%s has recorded no inventory", target.ErrUnconfirmed, namespace, name)
+	}
+	objects := make([]*unstructured.Unstructured, 0, len(entries))
+	for _, e := range entries {
+		entry, _ := e.(map[string]any)
+		id, _ := entry["id"].(string)
+		version, _ := entry["v"].(string)
+		obj, err := inventoryObject(id, version)
+		if err != nil {
+			return nil, fmt.Errorf("Kustomization %s/%s: %w", namespace, name, err)
+		}
+		objects = append(objects, obj)
+	}
+	return objects, nil
+}
+
+// inventoryObject is the object an inventory entry names, parsed as
+// fluxcd/cli-utils object.ParseObjMetadata parses its id: the namespace up to
+// the first separator, the kind after the last, the group before that, and
+// the name in between, with colonTranscoded read as a colon and no separator
+// left. version is the entry's v.
+func inventoryObject(id, version string) (*unstructured.Unstructured, error) {
+	invalid := fmt.Errorf("inventory entry %q is not namespace_name_group_kind", id)
+	namespace, rest, ok := strings.Cut(id, "_")
+	if !ok {
+		return nil, invalid
+	}
+	rest, kind, ok := cutLast(rest, "_")
+	if !ok {
+		return nil, invalid
+	}
+	rawName, group, ok := cutLast(rest, "_")
+	name := strings.ReplaceAll(rawName, colonTranscoded, ":")
+	if !ok || strings.Contains(name, "_") {
+		return nil, invalid
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind{Group: group, Version: version, Kind: kind})
+	obj.SetNamespace(namespace)
+	obj.SetName(name)
+	return obj, nil
+}
+
+// cutLast is strings.Cut at the last instance of sep.
+func cutLast(s, sep string) (before, after string, found bool) {
+	if i := strings.LastIndex(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
 }
 
 // resolve is ForObject with the Kustomization's spec.targetNamespace.
@@ -182,12 +257,11 @@ func (f *Resolver) ForNamespace(ctx context.Context, namespace string) (target.T
 // appliesHere returns target.ErrNotApplied, with the reason, when the Kustomization
 // ks applies to another cluster than the one the objects live on: for
 // NewResolver, any spec.kubeConfig; for NewRemoteResolver, anything but a secretRef
-// that names f.kubeConfig. what names the object in the message.
-func (f *Resolver) appliesHere(ks *unstructured.Unstructured, what string) error {
+// that names f.kubeConfig. named describes ks in the message.
+func (f *Resolver) appliesHere(ks *unstructured.Unstructured, named string) error {
 	kubeConfig, _, _ := unstructured.NestedMap(ks.Object, "spec", "kubeConfig")
 	secret, _, _ := unstructured.NestedString(kubeConfig, "secretRef", "name")
 	configMap, _, _ := unstructured.NestedString(kubeConfig, "configMapRef", "name")
-	named := fmt.Sprintf("Kustomization %s/%s, named by the labels of %s,", ks.GetNamespace(), ks.GetName(), what)
 	if f.kubeConfig == nil {
 		if len(kubeConfig) > 0 {
 			return fmt.Errorf("%w: %s applies to another cluster (spec.kubeConfig)", target.ErrNotApplied, named)
@@ -197,6 +271,8 @@ func (f *Resolver) appliesHere(ks *unstructured.Unstructured, what string) error
 	switch {
 	case len(kubeConfig) == 0:
 		return fmt.Errorf("%w: %s applies to its own cluster (no spec.kubeConfig), not through Secret %s", target.ErrNotApplied, named, f.kubeConfig)
+	case ks.GetNamespace() != f.kubeConfig.Namespace:
+		return fmt.Errorf("%w: %s cannot apply through Secret %s: a Kustomization's spec.kubeConfig names a Secret in its own namespace", target.ErrNotApplied, named, f.kubeConfig)
 	case configMap != "":
 		return fmt.Errorf("%w: %s applies through ConfigMap %s/%s (spec.kubeConfig.configMapRef), not through Secret %s", target.ErrNotApplied, named, ks.GetNamespace(), configMap, f.kubeConfig)
 	case secret == "" || secret != f.kubeConfig.Name:
