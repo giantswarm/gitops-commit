@@ -53,6 +53,10 @@ func (f *Objects) Add(obj map[string]any) error {
 			Namespace: namespace,
 			URL:       stringAt(obj, "spec", "url"),
 			Branch:    stringAt(obj, "spec", "ref", "branch"),
+			Tag:       stringAt(obj, "spec", "ref", "tag"),
+			SemVer:    stringAt(obj, "spec", "ref", "semver"),
+			RefName:   stringAt(obj, "spec", "ref", "name"),
+			Commit:    stringAt(obj, "spec", "ref", "commit"),
 		})
 	default:
 		return fmt.Errorf("%w: %s %s %s/%s", ErrUnknownObject, apiVersion, kind, namespace, name)
