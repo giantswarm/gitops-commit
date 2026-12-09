@@ -14,7 +14,6 @@ const (
 	testCMCRepo   = "example-org/example-management-clusters"
 	mainBranch    = "main"
 	configName    = "config"
-	taggedName    = "tagged"
 	pathX         = "./x"
 	mc1Dir        = "management-clusters/mc1"
 )
@@ -25,13 +24,11 @@ func fixtureObjects() Objects {
 			{Name: "flux", Namespace: testNamespace, SourceRef: SourceRef{Kind: KindGitRepository, Name: "management-clusters"}, Path: "./management-clusters/mc1"},
 			{Name: configName, Namespace: testNamespace, SourceRef: SourceRef{Kind: KindGitRepository, Name: configName, Namespace: "other"}, Path: "./"},
 			{Name: "oci", Namespace: testNamespace, SourceRef: SourceRef{Kind: "OCIRepository", Name: "charts"}, Path: pathX},
-			{Name: taggedName, Namespace: testNamespace, SourceRef: SourceRef{Kind: KindGitRepository, Name: taggedName}, Path: pathX},
 			{Name: "orphan", Namespace: testNamespace, SourceRef: SourceRef{Kind: KindGitRepository, Name: "missing"}, Path: pathX},
 		},
 		GitRepositories: []GitRepository{
 			{Name: "management-clusters", Namespace: testNamespace, URL: "ssh://git@github.com/" + testCMCRepo + ".git", Branch: mainBranch},
 			{Name: configName, Namespace: "other", URL: "https://github.com/example-org/example-config", Branch: "mc1-config"},
-			{Name: taggedName, Namespace: testNamespace, URL: "https://github.com/example-org/tagged.git"},
 		},
 	}
 }
@@ -80,13 +77,68 @@ func TestResolveErrors(t *testing.T) {
 		"unknown kustomization": {name: "nope", want: ErrNotFound},
 		"non-git source":        {name: "oci", want: ErrNotGit},
 		"missing repository":    {name: "orphan", want: ErrNotFound},
-		"no branch":             {name: taggedName, want: provenance.ErrNoBranch},
 	}
 	for label, tc := range cases {
 		t.Run(label, func(t *testing.T) {
 			_, err := flux.Resolve(testNamespace, tc.name)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("Resolve(%s) error = %v, want %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+// Resolve commits only to the branch Flux checks out, by Flux's precedence
+// (commit, name, semver, tag, branch): a GitRepository that Flux checks out
+// at anything else would take a merge that changes nothing Flux applies. Its
+// refusal stays a provenance.ErrNoBranch, which callers read as a source
+// that gives no commit target.
+func TestResolveFollowsTheBranchFluxChecksOut(t *testing.T) {
+	const pinned = "pinned"
+	for _, tc := range []struct {
+		name string
+		// ref is the GitRepository's spec.ref, as JSON.
+		ref        string
+		wantBranch string
+		wantErr    error
+		// wantField is the spec.ref field the ErrNotBranch message names.
+		wantField string
+	}{
+		{name: "a branch", ref: `{"branch":"main"}`, wantBranch: mainBranch},
+		{name: "a name refs/heads/<branch> is that branch, over spec.ref.branch", ref: `{"branch":"other","name":"refs/heads/main"}`, wantBranch: mainBranch},
+		{name: "a name refs/heads/<branch> takes precedence over a tag", ref: `{"name":"refs/heads/main","tag":"v1.0.0"}`, wantBranch: mainBranch},
+		{name: "a commit with a branch", ref: `{"branch":"main","commit":"0123456789abcdef0123456789abcdef01234567"}`, wantErr: ErrNotBranch, wantField: "commit"},
+		{name: "a commit takes precedence over a name refs/heads/<branch>", ref: `{"name":"refs/heads/main","commit":"0123456789abcdef0123456789abcdef01234567"}`, wantErr: ErrNotBranch, wantField: "commit"},
+		{name: "a tag with a branch", ref: `{"branch":"main","tag":"v1.0.0"}`, wantErr: ErrNotBranch, wantField: "tag"},
+		{name: "a semver range with a branch and a tag", ref: `{"branch":"main","tag":"v1.0.0","semver":">=1.0.0"}`, wantErr: ErrNotBranch, wantField: "semver"},
+		{name: "a name refs/tags/v1 with a branch", ref: `{"branch":"main","name":"refs/tags/v1"}`, wantErr: ErrNotBranch, wantField: "name"},
+		{name: "no ref", ref: `{}`, wantErr: provenance.ErrNoBranch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flux := Objects{Kustomizations: []Kustomization{{Name: pinned, Namespace: testNamespace, SourceRef: SourceRef{Kind: KindGitRepository, Name: pinned}, Path: pathX}}}
+			var repo map[string]any
+			raw := `{"apiVersion":"source.toolkit.fluxcd.io/v1","kind":"GitRepository","metadata":{"name":"pinned","namespace":"flux-system"},"spec":{"url":"https://github.com/example-org/pinned","ref":` + tc.ref + `}}`
+			if err := json.Unmarshal([]byte(raw), &repo); err != nil {
+				t.Fatal(err)
+			}
+			if err := flux.Add(repo); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			loc, err := flux.Resolve(testNamespace, pinned)
+			if tc.wantErr == nil {
+				if err != nil || loc.Branch != tc.wantBranch {
+					t.Fatalf("Resolve = %+v, %v, want branch %s", loc, err, tc.wantBranch)
+				}
+				return
+			}
+			if !errors.Is(err, tc.wantErr) || !errors.Is(err, provenance.ErrNoBranch) {
+				t.Fatalf("Resolve error = %v, want %v, a provenance.ErrNoBranch", err, tc.wantErr)
+			}
+			if tc.wantErr == provenance.ErrNoBranch && errors.Is(err, ErrNotBranch) {
+				t.Fatalf("Resolve error = %v, want no ErrNotBranch for a spec.ref that sets nothing", err)
+			}
+			if msg := err.Error(); tc.wantField != "" && (!strings.Contains(msg, "spec.ref."+tc.wantField+" ") || !strings.Contains(msg, "flux-system/pinned")) {
+				t.Fatalf("Resolve error = %q, want it to name gitrepository flux-system/pinned and spec.ref.%s", msg, tc.wantField)
 			}
 		})
 	}

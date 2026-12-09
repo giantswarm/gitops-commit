@@ -123,7 +123,7 @@ func cluster(extra ...runtime.Object) *dynamicfake.FakeDynamicClient {
 		kustomization(fluxNS, "fresh", agentsName, "./fresh", nil),
 		keeper(),
 		kustomization(fluxNS, "pinned", "pinned", "./pinned", []string{"team-a_pinned__ConfigMap"}),
-		gitRepository(fluxNS, "pinned", "https://github.com/giantswarm/pinned", map[string]any{"tag": "v1.0.0"}),
+		gitRepository(fluxNS, "pinned", "https://github.com/giantswarm/pinned", map[string]any{branchKey: branch, "commit": "0123456789abcdef0123456789abcdef01234567"}),
 		applyThrough(kustomization(fluxNS, remoteName, agentsName, "./remote", []string{listed, "_team-a__Namespace"}), secretRef(workloadKubeconfig)),
 		applyThrough(kustomization(fluxNS, "remote-fresh", agentsName, "./remote-fresh", nil), secretRef(workloadKubeconfig)),
 		oci,
@@ -264,9 +264,9 @@ func TestFluxForObject(t *testing.T) {
 			wantErr: target.ErrUnconfirmed,
 		},
 		{
-			name:    "a GitRepository that follows no branch cannot receive a commit",
+			name:    "a GitRepository pinned to a commit on its branch cannot receive a commit",
 			obj:     object("v1", "ConfigMap", teamA, "pinned", fluxLabels(fluxNS, "pinned")),
-			wantErr: provenance.ErrNoBranch,
+			wantErr: flux.ErrNotBranch,
 		},
 		{
 			name:              "on another cluster, an object the Kustomization applying through the Secret lists has its target",
@@ -371,7 +371,7 @@ func TestFluxControllerOf(t *testing.T) {
 		wantErr    error
 	}{
 		{name: "an object its Kustomization lists is applied", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)), want: agentsName},
-		{name: "a GitRepository that follows no branch still applies the object", obj: object("v1", "ConfigMap", teamA, "pinned", fluxLabels(fluxNS, "pinned")), want: "pinned"},
+		{name: "a GitRepository pinned to a commit still applies the object", obj: object("v1", "ConfigMap", teamA, "pinned", fluxLabels(fluxNS, "pinned")), want: "pinned"},
 		{name: "a source other than git still applies the object", kubeConfig: workloadSecret, obj: object("v1", "ConfigMap", teamA, "oci", fluxLabels(fluxNS, remoteOCI)), want: remoteOCI},
 		{name: "a GitRepository read that fails does not change the answer", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)), failSource: true, want: agentsName},
 		{name: "forged labels are not applied", obj: object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, "other")), wantErr: target.ErrNotApplied},

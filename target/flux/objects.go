@@ -8,6 +8,7 @@ package flux
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/gitops-commit/target"
@@ -23,7 +24,16 @@ var (
 	// ErrNotGit is returned when a Kustomization builds from a source that is
 	// not a GitRepository; there is no repository to commit to.
 	ErrNotGit = errors.New("kustomization source is not a GitRepository")
+	// ErrNotBranch is returned when Flux checks out a GitRepository at
+	// something else than a branch: spec.ref.commit, spec.ref.semver,
+	// spec.ref.tag, or a spec.ref.name that is not refs/heads/<branch>. A
+	// merge into spec.ref.branch, when it is set too, does not change what
+	// Flux applies. It is a provenance.ErrNoBranch.
+	ErrNotBranch = fmt.Errorf("%w: spec.ref is not a branch", provenance.ErrNoBranch)
 )
+
+// headsPrefix is the prefix of a branch's full Git reference name.
+const headsPrefix = "refs/heads/"
 
 // SourceRef names the Flux source a Kustomization builds from.
 type SourceRef struct {
@@ -65,8 +75,55 @@ type GitRepository struct {
 	Name      string
 	Namespace string
 	URL       string
-	// Branch is spec.ref.branch; empty when the source follows something else.
-	Branch string
+	// Branch, Tag, SemVer, RefName and Commit are spec.ref's branch, tag,
+	// semver, name and commit, each empty when unset. Flux checks out the
+	// first one set of Commit, RefName, SemVer, Tag and Branch.
+	Branch  string
+	Tag     string
+	SemVer  string
+	RefName string
+	Commit  string
+}
+
+// checkout returns the field of spec.ref that Flux checks out, by Flux's
+// precedence, and its value: "" when spec.ref sets none.
+func (r GitRepository) checkout() (field, value string) {
+	switch {
+	case r.Commit != "":
+		return "commit", r.Commit
+	case r.RefName != "":
+		return "name", r.RefName
+	case r.SemVer != "":
+		return "semver", r.SemVer
+	case r.Tag != "":
+		return "tag", r.Tag
+	case r.Branch != "":
+		return "branch", r.Branch
+	}
+	return "", ""
+}
+
+// branch returns the branch Flux follows for the GitRepository namespace/name
+// r: spec.ref.branch, or the branch a spec.ref.name of refs/heads/<branch>
+// names. A spec.ref that sets nothing is provenance.ErrNoBranch, one that
+// makes Flux check out anything else is ErrNotBranch.
+func (r GitRepository) branch(namespace string) (string, error) {
+	field, value := r.checkout()
+	switch field {
+	case "":
+		return "", fmt.Errorf("%w: gitrepository %s/%s", provenance.ErrNoBranch, namespace, r.Name)
+	case "branch":
+		return value, nil
+	case "name":
+		if branch, ok := strings.CutPrefix(value, headsPrefix); ok && branch != "" {
+			return branch, nil
+		}
+	}
+	err := fmt.Errorf("%w: gitrepository %s/%s checks out spec.ref.%s %q", ErrNotBranch, namespace, r.Name, field, value)
+	if r.Branch != "" {
+		return "", fmt.Errorf("%w, which takes precedence over spec.ref.branch %q: a merge into %s does not change what Flux applies", err, r.Branch, r.Branch)
+	}
+	return "", err
 }
 
 // Objects is a cluster's Flux objects as the caller read them.
@@ -77,7 +134,10 @@ type Objects struct {
 
 // Resolve returns the location the Kustomization namespace/name builds from:
 // the GitHub repository and branch of its GitRepository and its spec.path as
-// the directory.
+// the directory. The branch is the one Flux checks out: a GitRepository
+// whose spec.ref sets no field is provenance.ErrNoBranch, and one whose
+// spec.ref makes Flux check out a commit, a semver range, a tag or a
+// reference name other than refs/heads/<branch> is ErrNotBranch.
 func (f Objects) Resolve(namespace, name string) (provenance.Location, error) {
 	ks, ok := f.kustomization(namespace, name)
 	if !ok {
@@ -94,14 +154,15 @@ func (f Objects) Resolve(namespace, name string) (provenance.Location, error) {
 	if !ok {
 		return provenance.Location{}, fmt.Errorf("%w: gitrepository %s/%s referenced by kustomization %s/%s", ErrNotFound, sourceNamespace, ks.SourceRef.Name, namespace, name)
 	}
-	if repo.Branch == "" {
-		return provenance.Location{}, fmt.Errorf("%w: gitrepository %s/%s", provenance.ErrNoBranch, sourceNamespace, repo.Name)
+	branch, err := repo.branch(sourceNamespace)
+	if err != nil {
+		return provenance.Location{}, err
 	}
 	repository, err := provenance.ParseRepositoryURL(repo.URL)
 	if err != nil {
 		return provenance.Location{}, fmt.Errorf("gitrepository %s/%s: %w", sourceNamespace, repo.Name, err)
 	}
-	loc, err := provenance.Explicit(repository.String(), repo.Branch, ks.Path)
+	loc, err := provenance.Explicit(repository.String(), branch, ks.Path)
 	if err != nil {
 		return provenance.Location{}, fmt.Errorf("kustomization %s/%s: %w", namespace, name, err)
 	}
