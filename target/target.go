@@ -79,6 +79,13 @@ type Controller struct {
 	// content or identity before apply. A direct-object dry run cannot
 	// authorize the resulting objects without rendering them.
 	Transforms bool
+	// TargetNamespace is the namespace the controller sets on every
+	// namespaced object it applies, in place of the manifest's; empty when
+	// it keeps each manifest's namespace. It is no transformation for the
+	// objects of that namespace (Transforms), apart from what the override
+	// still changes in them: a manifest of another namespace, and a
+	// RoleBinding or ClusterRoleBinding subject named default.
+	TargetNamespace string
 }
 
 // Resolver returns the commit target of a live object or of a new object.

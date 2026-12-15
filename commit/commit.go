@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/gitops-commit/dryrun"
@@ -232,6 +233,9 @@ func (c *Committer) locate(ctx context.Context, part Part) (target.Target, error
 	case err == nil && found.Controller.Transforms:
 		return target.Target{}, invalid("%s transforms manifests before apply; render its output before authorizing a change", controller(found))
 	case err == nil:
+		if object := renamespaced(part.Change.Apply, found.Controller.TargetNamespace); object != nil {
+			return target.Target{}, invalid("%s sets namespace %s on %s before apply; write it in that namespace, with no binding subject named default in another", controller(found), found.Controller.TargetNamespace, describe.Object(object))
+		}
 		return found, nil
 	case errors.Is(err, target.ErrControllerNotFound):
 	case errors.Is(err, target.ErrUnconfirmed):
@@ -360,4 +364,34 @@ func sameObject(a, b *unstructured.Unstructured) bool {
 
 func where(location provenance.Location) string {
 	return fmt.Sprintf("%s@%s:%s", location.Repository, location.Branch, location.Directory)
+}
+
+// renamespaced returns the first of objects whose manifest a controller that
+// sets namespace on what it applies (target.Controller.TargetNamespace)
+// changes, as kustomize's namespace transformer does: one of another
+// namespace, and a RoleBinding or ClusterRoleBinding with a subject named
+// default of another namespace. nil when namespace is empty or none is.
+func renamespaced(objects []*unstructured.Unstructured, namespace string) *unstructured.Unstructured {
+	if namespace == "" {
+		return nil
+	}
+	for _, object := range objects {
+		if object.GetNamespace() != "" && object.GetNamespace() != namespace {
+			return object
+		}
+		if gvk := object.GroupVersionKind(); gvk.Group != rbacv1.GroupName || (gvk.Kind != "RoleBinding" && gvk.Kind != "ClusterRoleBinding") {
+			continue
+		}
+		subjects, _, _ := unstructured.NestedSlice(object.Object, "subjects")
+		for _, s := range subjects {
+			subject, _ := s.(map[string]any)
+			if name, _ := subject["name"].(string); name != "default" {
+				continue
+			}
+			if ns, _ := subject["namespace"].(string); ns != namespace {
+				return object
+			}
+		}
+	}
+	return nil
 }

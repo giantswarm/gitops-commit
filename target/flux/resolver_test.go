@@ -506,6 +506,9 @@ func TestFluxForNamespace(t *testing.T) {
 			if err == nil {
 				require.False(t, got.Controller.Transforms, "a spec.targetNamespace of the namespace itself is no transform")
 			}
+			if tc.wantRepo != "" {
+				require.Equal(t, tc.namespace, got.Controller.TargetNamespace)
+			}
 		})
 	}
 }
@@ -561,4 +564,5 @@ func TestFluxTargetNamespaceOfTheObjectIsNoTransformation(t *testing.T) {
 	resolved, err := resolver.ForObject(t.Context(), object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)))
 	require.NoError(t, err)
 	require.False(t, resolved.Controller.Transforms)
+	require.Equal(t, teamA, resolved.Controller.TargetNamespace)
 }

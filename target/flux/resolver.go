@@ -362,14 +362,14 @@ func controller(ks *unstructured.Unstructured, namespace string) (target.Control
 	if err != nil {
 		return target.Controller{}, err
 	}
-	return target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms(ks, namespace)}, nil
+	into, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
+	return target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms(ks, namespace), TargetNamespace: into}, nil
 }
 
 // transforms reports whether the Kustomization ks changes the manifests of
 // objects of namespace before it applies them. A spec.targetNamespace equal
-// to namespace leaves them as they are: they already live there. kustomize's
-// namespace transformer then still sets it on RoleBinding subjects named
-// default, which a manifest in namespace normally names there already.
+// to namespace leaves them as they are: they already live there, and the
+// caller checks the rest through target.Controller.TargetNamespace.
 func transforms(ks *unstructured.Unstructured, namespace string) bool {
 	for _, field := range []string{"commonMetadata", "postBuild", "namePrefix", "nameSuffix", "patches", "images", "targetNamespace", "buildMetadata", "components"} {
 		value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field)
