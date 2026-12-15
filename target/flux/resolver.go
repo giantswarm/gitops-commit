@@ -3,6 +3,7 @@ package flux
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -74,13 +75,43 @@ type Resolver struct {
 	// kubeConfig is the kubeconfig Secret through which Flux applies to the
 	// objects' cluster; nil when the objects live on the cluster Flux runs on.
 	kubeConfig *types.NamespacedName
+	// kustomizationNamespaces are the namespaces whose Kustomizations
+	// ForNamespace follows by spec.targetNamespace
+	// (WithKustomizationNamespaces).
+	kustomizationNamespaces []string
+}
+
+// Option configures a Resolver.
+type Option func(*Resolver)
+
+// WithKustomizationNamespaces makes ForNamespace answer for a Namespace that
+// carries no Flux labels, which something else created: the one Kustomization
+// of namespaces whose spec.targetNamespace names it. Only those namespaces
+// are read, so only who may write Kustomizations there decides where such a
+// namespace's commits go; the client needs list on Kustomizations in each.
+// Without it, such a Namespace is target.ErrNotApplied.
+func WithKustomizationNamespaces(namespaces ...string) Option {
+	return func(f *Resolver) {
+		for _, namespace := range namespaces {
+			if namespace != "" && !slices.Contains(f.kustomizationNamespaces, namespace) {
+				f.kustomizationNamespaces = append(f.kustomizationNamespaces, namespace)
+			}
+		}
+	}
 }
 
 // NewResolver returns the resolver that reads the Namespace, the
 // Kustomization and its GitRepository with client: the manager's ServiceAccount, on the
 // cluster Flux runs on.
-func NewResolver(client dynamic.Interface) *Resolver {
-	return &Resolver{kustomizations: client, objects: client}
+func NewResolver(client dynamic.Interface, opts ...Option) *Resolver {
+	return newResolver(&Resolver{kustomizations: client, objects: client}, opts)
+}
+
+func newResolver(f *Resolver, opts []Option) *Resolver {
+	for _, opt := range opts {
+		opt(f)
+	}
+	return f
 }
 
 // NewRemoteResolver returns the resolver for objects on another cluster,
@@ -96,8 +127,8 @@ func NewResolver(client dynamic.Interface) *Resolver {
 // ConfigMap (spec.kubeConfig.configMapRef), does not apply the object:
 // target.ErrNotApplied. The key in the Secret (secretRef.key) is not compared: a
 // Secret that holds the kubeconfigs of two clusters names both.
-func NewRemoteResolver(kustomizations, objects dynamic.Interface, kubeConfig types.NamespacedName) *Resolver {
-	return &Resolver{kustomizations: kustomizations, objects: objects, kubeConfig: &kubeConfig}
+func NewRemoteResolver(kustomizations, objects dynamic.Interface, kubeConfig types.NamespacedName, opts ...Option) *Resolver {
+	return newResolver(&Resolver{kustomizations: kustomizations, objects: objects, kubeConfig: &kubeConfig}, opts)
 }
 
 var _ target.Resolver = (*Resolver)(nil)
@@ -150,7 +181,7 @@ func (f *Resolver) ControllerOf(ctx context.Context, obj *unstructured.Unstructu
 		}
 		return target.Controller{}, fmt.Errorf("%w: Kustomization %s/%s, named by the labels of %s, does not list it in its inventory", reason, namespace, name, what)
 	}
-	return controller(ks)
+	return controller(ks, obj.GetNamespace())
 }
 
 // Inventory returns the objects Kustomization namespace/name lists in its
@@ -239,10 +270,16 @@ func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) 
 
 // ForNamespace implements Resolver: the target of the Namespace object
 // itself, refused when its Kustomization moves objects to another namespace.
+// With WithKustomizationNamespaces, a Namespace that carries no Flux labels,
+// which something else created, is applied into by the one Kustomization of
+// those namespaces whose spec.targetNamespace names it (byTargetNamespace).
 func (f *Resolver) ForNamespace(ctx context.Context, namespace string) (target.Target, error) {
 	ns, err := f.objects.Resource(namespaceGVR).Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil {
 		return target.Target{}, fmt.Errorf("get namespace %s: %w", namespace, err)
+	}
+	if !labelled(ns) && len(f.kustomizationNamespaces) > 0 {
+		return f.byTargetNamespace(ctx, namespace)
 	}
 	t, err := f.resolve(ctx, ns)
 	if err != nil {
@@ -251,7 +288,70 @@ func (f *Resolver) ForNamespace(ctx context.Context, namespace string) (target.T
 	if t.targetNamespace != "" && t.targetNamespace != namespace {
 		return target.Target{}, fmt.Errorf("%w: Kustomization %s/%s applies namespace %s but sets spec.targetNamespace %s", target.ErrTargetNamespace, t.Controller.Object.GetNamespace(), t.Controller.Object.GetName(), namespace, t.targetNamespace)
 	}
+	t.Controller.Transforms = transforms(t.Controller.Object, namespace)
 	return t.Target, nil
+}
+
+// labelled reports whether obj carries a label of kustomize-controller or
+// helm-controller: something claims to apply or render it.
+func labelled(obj *unstructured.Unstructured) bool {
+	labels := obj.GetLabels()
+	return labels[LabelName] != "" || labels[LabelNamespace] != "" || labels[LabelHelmReleaseName] != "" || labels[LabelHelmReleaseNamespace] != ""
+}
+
+// byTargetNamespace is the target of a new object in namespace, which no
+// Kustomization lists: the directory of the one Kustomization of
+// f.kustomizationNamespaces that applies to the objects' cluster and sets
+// spec.targetNamespace to namespace, so that whatever it applies lands there.
+// For NewRemoteResolver only the kubeconfig Secret's namespace can hold one,
+// as for appliesHere. A suspended Kustomization, or one being deleted,
+// applies no merge and does not count. None is target.ErrNotApplied; more
+// than one is target.ErrAmbiguous, so a second Kustomization never redirects
+// a commit. A list that fails, a refused one too, is an error.
+func (f *Resolver) byTargetNamespace(ctx context.Context, namespace string) (target.Target, error) {
+	var candidates []unstructured.Unstructured
+	for _, in := range f.kustomizationNamespaces {
+		if f.kubeConfig != nil && in != f.kubeConfig.Namespace {
+			continue
+		}
+		list, err := f.kustomizations.Resource(KustomizationGVR).Namespace(in).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return target.Target{}, fmt.Errorf("list Kustomizations in %s: %w", in, err)
+		}
+		candidates = append(candidates, list.Items...)
+	}
+	var found []*unstructured.Unstructured
+	for i := range candidates {
+		ks := &candidates[i]
+		if into, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace"); into != namespace {
+			continue
+		}
+		if suspended, _, _ := unstructured.NestedBool(ks.Object, "spec", "suspend"); suspended || ks.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if f.appliesHere(ks, "") != nil {
+			continue
+		}
+		found = append(found, ks)
+	}
+	switch len(found) {
+	case 0:
+		return target.Target{}, fmt.Errorf("%w: namespace %s carries no %s and %s labels, and no Kustomization in %s sets spec.targetNamespace %s", target.ErrNotApplied, namespace, LabelName, LabelNamespace, strings.Join(f.kustomizationNamespaces, ", "), namespace)
+	case 1:
+	default:
+		names := make([]string, 0, len(found))
+		for _, ks := range found {
+			names = append(names, ks.GetNamespace()+"/"+ks.GetName())
+		}
+		slices.Sort(names)
+		return target.Target{}, fmt.Errorf("%w: Kustomizations %s all set spec.targetNamespace %s", target.ErrAmbiguous, strings.Join(names, ", "), namespace)
+	}
+	c, err := controller(found[0], namespace)
+	if err != nil {
+		return target.Target{}, err
+	}
+	t, err := f.target(ctx, c)
+	return t.Target, err
 }
 
 // appliesHere returns target.ErrNotApplied, with the reason, when the Kustomization
@@ -287,20 +387,32 @@ type resolved struct {
 	targetNamespace string
 }
 
-// controller is the target.Controller of the Kustomization ks.
-func controller(ks *unstructured.Unstructured) (target.Controller, error) {
+// controller is the target.Controller of the Kustomization ks, for objects of
+// namespace ("" for cluster-scoped ones).
+func controller(ks *unstructured.Unstructured, namespace string) (target.Controller, error) {
 	k, err := KustomizationOf(target.Controller{Object: ks})
 	if err != nil {
 		return target.Controller{}, err
 	}
-	transforms := false
+	into, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace")
+	return target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms(ks, namespace), TargetNamespace: into}, nil
+}
+
+// transforms reports whether the Kustomization ks changes the manifests of
+// objects of namespace before it applies them. A spec.targetNamespace equal
+// to namespace leaves them as they are: they already live there, and the
+// caller checks the rest through target.Controller.TargetNamespace.
+func transforms(ks *unstructured.Unstructured, namespace string) bool {
 	for _, field := range []string{"commonMetadata", "postBuild", "namePrefix", "nameSuffix", "patches", "images", "targetNamespace", "buildMetadata", "components"} {
-		if value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field); found && value != nil {
-			transforms = true
-			break
+		value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field)
+		switch {
+		case !found || value == nil:
+		case field == "targetNamespace" && namespace != "" && value == namespace:
+		default:
+			return true
 		}
 	}
-	return target.Controller{Object: ks, Prunes: k.Prune, Transforms: transforms}, nil
+	return false
 }
 
 // target follows the Kustomization c to its GitRepository and resolves the

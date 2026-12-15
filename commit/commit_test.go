@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,9 +39,12 @@ const (
 	ownKust      = ownDir + "/kustomization.yaml"
 	branchPrefix = "agent-manager/update-team-settings"
 	title        = "Update team/settings"
+	createPrefix = "agent-manager/create-team-web"
+	createTitle  = "Create team/web"
 	apiVersion   = "apiVersion"
 	kind         = "kind"
 	mode         = "mode"
+	nameKey      = "name"
 )
 
 var (
@@ -232,6 +236,7 @@ func TestCommitUsesTheNamedLocationOnlyWhenNothingIsFound(t *testing.T) {
 		{name: "no named location for an object nothing applies", resolved: notApplied, reason: commit.ReasonNotGitOpsApplied},
 		{name: "an unconfirmed object is refused even with a named location", resolved: outcome{err: target.ErrUnconfirmed}, named: other, reason: commit.ReasonNotGitOpsApplied},
 		{name: "a rendered object is refused even with a named location", resolved: outcome{err: target.ErrRendered}, named: other, reason: commit.ReasonNotGitOpsApplied},
+		{name: "a namespace that several Kustomizations apply into is refused even with a named location", resolved: outcome{err: target.ErrAmbiguous}, named: other, reason: commit.ReasonLocationConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, c := fixture(t, resolver{objects: map[string]outcome{settings: tc.resolved}}, map[string]string{"other/" + writer + "/settings.yaml": settingsYAML("old")})
@@ -252,13 +257,57 @@ func TestCommitUsesTheNamedLocationOnlyWhenNothingIsFound(t *testing.T) {
 
 func TestCommitNewObjectsGoWhereTheirNamespaceIsApplied(t *testing.T) {
 	remote, c := fixture(t, resolver{namespaces: map[string]outcome{team: applied()}}, nil)
-	result, err := c.Commit(t.Context(), commit.Request{BranchPrefix: "agent-manager/create-team-web", Title: "Create team/web", Parts: []commit.Part{{
+	result, err := c.Commit(t.Context(), commit.Request{BranchPrefix: createPrefix, Title: createTitle, Parts: []commit.Part{{
 		Namespace: team,
 		Directory: writer,
 		Change:    manifest.Change{Apply: []*unstructured.Unstructured{configMap("web", map[string]any{mode: "on"})}},
 	}}})
 	require.NoError(t, err)
 	require.Contains(t, remote.Files(fleet, result.PullRequest.Head), ownDir+"/web.yaml")
+}
+
+func TestCommitChecksWhatATargetNamespaceChanges(t *testing.T) {
+	binding := func(subjectNamespace string) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{Object: map[string]any{apiVersion: rbacv1.SchemeGroupVersion.String(), kind: "RoleBinding", "roleRef": map[string]any{"apiGroup": rbacv1.GroupName, kind: "Role", nameKey: "reader"}}}
+		obj.SetNamespace(team)
+		obj.SetName("reader")
+		obj.Object["subjects"] = []any{map[string]any{kind: "ServiceAccount", nameKey: "default", "namespace": subjectNamespace}}
+		return obj
+	}
+	// create adds obj to namespace team.
+	create := func(obj *unstructured.Unstructured) commit.Request {
+		return commit.Request{BranchPrefix: createPrefix, Title: createTitle, Parts: []commit.Part{{
+			Namespace: team,
+			Directory: writer,
+			Change:    manifest.Change{Apply: []*unstructured.Unstructured{obj}},
+		}}}
+	}
+	elsewhere := configMap("web", nil)
+	elsewhere.SetNamespace("elsewhere")
+	for _, tc := range []struct {
+		name   string
+		object *unstructured.Unstructured
+	}{
+		{name: "an object of another namespace", object: elsewhere},
+		{name: "a binding subject named default of another namespace", object: binding("elsewhere")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolved := applied()
+			resolved.target.Controller.TargetNamespace = team
+			remote, c := fixture(t, resolver{namespaces: map[string]outcome{team: resolved}}, nil)
+			_, err := c.Commit(t.Context(), create(tc.object))
+			requireReason(t, err, metav1.StatusReasonInvalid)
+			require.Empty(t, remote.PullRequests())
+		})
+	}
+	t.Run("an object of the target namespace", func(t *testing.T) {
+		resolved := applied()
+		resolved.target.Controller.TargetNamespace = team
+		remote, c := fixture(t, resolver{namespaces: map[string]outcome{team: resolved}}, nil)
+		result, err := c.Commit(t.Context(), create(configMap("web", map[string]any{mode: "on"})))
+		require.NoError(t, err)
+		require.Contains(t, remote.Files(fleet, result.PullRequest.Head), ownDir+"/web.yaml")
+	})
 }
 
 func TestCommitRefusesAnUnreadableRepositoryEvenOnADryRun(t *testing.T) {
@@ -501,7 +550,7 @@ func TestCommitRefusesAFileThatLandedAfterThePlan(t *testing.T) {
 	remote, _ := fixture(t, resolver{}, nil)
 	host := &landing{Remote: remote, file: ownDir + "/web.yaml"}
 	c := committer(t, resolver{namespaces: map[string]outcome{team: applied()}}, host, cluster(""))
-	_, err := c.Commit(t.Context(), commit.Request{BranchPrefix: "agent-manager/create-team-web", Title: "Create team/web", Parts: []commit.Part{{
+	_, err := c.Commit(t.Context(), commit.Request{BranchPrefix: createPrefix, Title: createTitle, Parts: []commit.Part{{
 		Namespace: team,
 		Directory: writer,
 		Change:    manifest.Change{Apply: []*unstructured.Unstructured{configMap("web", map[string]any{mode: "on"})}},

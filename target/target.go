@@ -48,6 +48,11 @@ var ErrNotPruned = fmt.Errorf("%w: kept on the cluster", ErrNotApplied)
 // an ErrNotApplied.
 var ErrRendered = fmt.Errorf("%w: rendered by a release", ErrNotApplied)
 
+// ErrAmbiguous is returned for a namespace that more than one GitOps object
+// applies into: a new object there has no one directory, and the caller
+// does not pick one.
+var ErrAmbiguous = errors.New("several GitOps objects apply into the namespace")
+
 // ErrTargetNamespace is returned for a namespace whose applying Kustomization
 // sets spec.targetNamespace to another namespace: a new object in its
 // directory would land in that other namespace.
@@ -74,6 +79,13 @@ type Controller struct {
 	// content or identity before apply. A direct-object dry run cannot
 	// authorize the resulting objects without rendering them.
 	Transforms bool
+	// TargetNamespace is the namespace the controller sets on every
+	// namespaced object it applies, in place of the manifest's; empty when
+	// it keeps each manifest's namespace. It is no transformation for the
+	// objects of that namespace (Transforms), apart from what the override
+	// still changes in them: a manifest of another namespace, and a
+	// RoleBinding or ClusterRoleBinding subject named default.
+	TargetNamespace string
 }
 
 // Resolver returns the commit target of a live object or of a new object.
@@ -85,7 +97,8 @@ type Resolver interface {
 	// when no GitOps tool applies obj from a file.
 	ForObject(ctx context.Context, obj *unstructured.Unstructured) (Target, error)
 	// ForNamespace returns the target of a new object in namespace: the
-	// directory that applies the namespace. ErrNotApplied when no GitOps
-	// tool applies the namespace from a file.
+	// directory that applies the namespace, or, for a namespace that no
+	// GitOps tool applies, the one directory a GitOps tool applies into it.
+	// ErrNotApplied when there is none, ErrAmbiguous when there are several.
 	ForNamespace(ctx context.Context, namespace string) (Target, error)
 }
