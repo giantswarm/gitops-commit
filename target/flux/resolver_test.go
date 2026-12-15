@@ -29,6 +29,7 @@ const (
 	kindKey    = "kind"
 	nameKey    = "name"
 	remoteName = "remote"
+	orgA       = "org-a"
 	remoteOCI  = "remote-oci"
 	teamA      = "team-a"
 	// listedID is the inventory id of ConfigMap team-a/listed.
@@ -151,18 +152,18 @@ func keeper() *unstructured.Unstructured {
 func workload() *dynamicfake.FakeDynamicClient {
 	return client(
 		object("v1", "Namespace", "", teamA, fluxLabels(fluxNS, remoteName)),
-		object("v1", "Namespace", "", "org-a", nil),
+		object("v1", "Namespace", "", orgA, nil),
 		object("v1", "Namespace", "", "org-r", nil),
 	)
 }
 
 // resolver is NewResolver on c, or NewRemoteResolver on c and the workload cluster
 // through kubeConfig when it is set.
-func resolver(c *dynamicfake.FakeDynamicClient, kubeConfig *types.NamespacedName) *flux.Resolver {
+func resolver(c *dynamicfake.FakeDynamicClient, kubeConfig *types.NamespacedName, opts ...flux.Option) *flux.Resolver {
 	if kubeConfig == nil {
-		return flux.NewResolver(c)
+		return flux.NewResolver(c, opts...)
 	}
-	return flux.NewRemoteResolver(c, workload(), *kubeConfig)
+	return flux.NewRemoteResolver(c, workload(), *kubeConfig, opts...)
 }
 
 // checkErr fails t unless err is want. An ErrNotApplied wanted must not be an
@@ -436,10 +437,10 @@ func TestFluxForNamespace(t *testing.T) {
 		// applies into: org-a by tenant/org-a alone (flux-system/far applies
 		// into it on another cluster and does not count), org-b by two, and
 		// org-r on the workload cluster by flux-system/org-r.
-		object("v1", "Namespace", "", "org-a", nil),
-		into(kustomization("tenant", "org-a", agentsName, "./orgs/org-a", nil), "org-a"),
+		object("v1", "Namespace", "", orgA, nil),
+		into(kustomization("tenant", orgA, agentsName, "./orgs/org-a", nil), orgA),
 		gitRepository("tenant", agentsName, "https://github.com/giantswarm/tenant", map[string]any{branchKey: branch}),
-		into(applyThrough(kustomization(fluxNS, "far", agentsName, "./far", nil), secretRef("third-kubeconfig")), "org-a"),
+		into(applyThrough(kustomization(fluxNS, "far", agentsName, "./far", nil), secretRef("third-kubeconfig")), orgA),
 		object("v1", "Namespace", "", "org-b", nil),
 		into(kustomization(fluxNS, "org-b", agentsName, "./orgs/org-b", nil), "org-b"),
 		into(kustomization("tenant", "org-b", agentsName, "./tenant/org-b", nil), "org-b"),
@@ -465,13 +466,19 @@ func TestFluxForNamespace(t *testing.T) {
 		want       string
 		wantRepo   string
 		wantErr    error
+		// in are the namespaces of WithKustomizationNamespaces; nil is
+		// flux-system and tenant, empty is no option.
+		in []string
 	}{
 		{name: "a new object goes to the directory that applies its namespace", namespace: teamA, want: agentsName},
 		{name: "a namespace whose labels name a Kustomization that does not list it is not applied", namespace: "team-b", wantErr: target.ErrNotApplied},
 		{name: "a namespace without Flux labels is not applied", namespace: "live", wantErr: target.ErrNotApplied},
 		{name: "a Kustomization that moves objects to another namespace is refused", namespace: "team-c", wantErr: target.ErrTargetNamespace},
-		{name: "a namespace that no Kustomization lists goes to the one that applies into it", namespace: "org-a", want: "orgs/org-a", wantRepo: "giantswarm/tenant"},
+		{name: "a namespace that no Kustomization lists goes to the one that applies into it", namespace: orgA, want: "orgs/org-a", wantRepo: "giantswarm/tenant"},
 		{name: "two Kustomizations that apply into a namespace are refused", namespace: "org-b", wantErr: target.ErrAmbiguous},
+		{name: "without WithKustomizationNamespaces a namespace without Flux labels is not applied", namespace: orgA, in: []string{}, wantErr: target.ErrNotApplied},
+		{name: "a Kustomization outside the namespaces read does not count", namespace: orgA, in: []string{fluxNS}, wantErr: target.ErrNotApplied},
+		{name: "a second Kustomization outside the namespaces read makes no ambiguity", namespace: "org-b", in: []string{fluxNS}, want: "orgs/org-b"},
 		{name: "the labels of a namespace decide over a Kustomization that applies into it", namespace: "org-c", wantErr: target.ErrNotApplied},
 		{name: "a suspended Kustomization applies nothing into a namespace", namespace: "org-s", wantErr: target.ErrNotApplied},
 		{name: "a Kustomization being deleted applies nothing into a namespace", namespace: "org-d", want: "orgs/org-d"},
@@ -484,7 +491,7 @@ func TestFluxForNamespace(t *testing.T) {
 		{
 			name:       "on another cluster, a Kustomization that applies into the namespace here does not count",
 			kubeConfig: &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig},
-			namespace:  "org-a",
+			namespace:  orgA,
 			wantErr:    target.ErrNotApplied,
 		},
 		{
@@ -495,7 +502,11 @@ func TestFluxForNamespace(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolver(c, tc.kubeConfig).ForNamespace(t.Context(), tc.namespace)
+			in := tc.in
+			if in == nil {
+				in = []string{fluxNS, "tenant"}
+			}
+			got, err := resolver(c, tc.kubeConfig, flux.WithKustomizationNamespaces(in...)).ForNamespace(t.Context(), tc.namespace)
 			checkErr(t, err, tc.wantErr)
 			if got.Directory != tc.want {
 				t.Errorf("directory = %q, want %q", got.Directory, tc.want)
@@ -528,11 +539,11 @@ func deleting(ks *unstructured.Unstructured) *unstructured.Unstructured {
 }
 
 func TestFluxForNamespaceRefusedListIsNoAnswer(t *testing.T) {
-	c := client(object("v1", "Namespace", "", "org-a", nil))
+	c := client(object("v1", "Namespace", "", orgA, nil))
 	c.PrependReactor("list", "kustomizations", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(flux.KustomizationGVR.GroupResource(), "", errors.New("no list"))
 	})
-	_, err := flux.NewResolver(c).ForNamespace(t.Context(), "org-a")
+	_, err := flux.NewResolver(c, flux.WithKustomizationNamespaces(fluxNS)).ForNamespace(t.Context(), orgA)
 	require.True(t, apierrors.IsForbidden(err), "err = %v", err)
 	require.NotErrorIs(t, err, target.ErrNotApplied)
 }
