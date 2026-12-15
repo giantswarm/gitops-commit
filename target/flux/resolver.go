@@ -242,14 +242,14 @@ func (f *Resolver) resolve(ctx context.Context, obj *unstructured.Unstructured) 
 // itself, refused when its Kustomization moves objects to another namespace.
 // A Namespace that carries no Flux labels, which something else created, is
 // applied into by the one Kustomization whose spec.targetNamespace names it
-// (intoNamespace).
+// (byTargetNamespace).
 func (f *Resolver) ForNamespace(ctx context.Context, namespace string) (target.Target, error) {
 	ns, err := f.objects.Resource(namespaceGVR).Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil {
 		return target.Target{}, fmt.Errorf("get namespace %s: %w", namespace, err)
 	}
 	if !labelled(ns) {
-		return f.intoNamespace(ctx, namespace)
+		return f.byTargetNamespace(ctx, namespace)
 	}
 	t, err := f.resolve(ctx, ns)
 	if err != nil {
@@ -269,14 +269,17 @@ func labelled(obj *unstructured.Unstructured) bool {
 	return labels[LabelName] != "" || labels[LabelNamespace] != "" || labels[LabelHelmReleaseName] != "" || labels[LabelHelmReleaseNamespace] != ""
 }
 
-// intoNamespace is the target of a new object in namespace, which no
+// byTargetNamespace is the target of a new object in namespace, which no
 // Kustomization lists: the directory of the one Kustomization that applies to
 // the objects' cluster and sets spec.targetNamespace to namespace, so that
 // whatever it applies lands there. Only Kustomizations of the kubeconfig
-// Secret's namespace count for NewRemoteResolver, as for appliesHere. None is
-// target.ErrNotApplied; more than one is target.ErrAmbiguous, so a second
-// Kustomization never redirects a commit.
-func (f *Resolver) intoNamespace(ctx context.Context, namespace string) (target.Target, error) {
+// Secret's namespace count for NewRemoteResolver, as for appliesHere. A
+// suspended Kustomization, or one being deleted, applies no merge and does
+// not count. None is target.ErrNotApplied; more than one is
+// target.ErrAmbiguous, so a second Kustomization never redirects a commit.
+// spec.targetNamespace is taken as written: whoever may create a
+// Kustomization decides, which a cluster restricts with admission.
+func (f *Resolver) byTargetNamespace(ctx context.Context, namespace string) (target.Target, error) {
 	in := metav1.NamespaceAll
 	if f.kubeConfig != nil {
 		in = f.kubeConfig.Namespace
@@ -289,6 +292,9 @@ func (f *Resolver) intoNamespace(ctx context.Context, namespace string) (target.
 	for i := range list.Items {
 		ks := &list.Items[i]
 		if into, _, _ := unstructured.NestedString(ks.Object, "spec", "targetNamespace"); into != namespace {
+			continue
+		}
+		if suspended, _, _ := unstructured.NestedBool(ks.Object, "spec", "suspend"); suspended || ks.GetDeletionTimestamp() != nil {
 			continue
 		}
 		if f.appliesHere(ks, "") != nil {
@@ -361,7 +367,9 @@ func controller(ks *unstructured.Unstructured, namespace string) (target.Control
 
 // transforms reports whether the Kustomization ks changes the manifests of
 // objects of namespace before it applies them. A spec.targetNamespace equal
-// to namespace leaves them as they are: they already live there.
+// to namespace leaves them as they are: they already live there. kustomize's
+// namespace transformer then still sets it on RoleBinding subjects named
+// default, which a manifest in namespace normally names there already.
 func transforms(ks *unstructured.Unstructured, namespace string) bool {
 	for _, field := range []string{"commonMetadata", "postBuild", "namePrefix", "nameSuffix", "patches", "images", "targetNamespace", "buildMetadata", "components"} {
 		value, found, _ := unstructured.NestedFieldNoCopy(ks.Object, "spec", field)

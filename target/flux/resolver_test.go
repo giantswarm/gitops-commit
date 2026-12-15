@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -446,6 +448,13 @@ func TestFluxForNamespace(t *testing.T) {
 		// does not list it: the labels decide, not tenant/org-c.
 		object("v1", "Namespace", "", "org-c", fluxLabels(fluxNS, agentsName)),
 		into(kustomization("tenant", "org-c", agentsName, "./orgs/org-c", nil), "org-c"),
+		// org-s is applied into only by a suspended Kustomization; org-d by
+		// tenant/org-d and by flux-system/org-d, which is being deleted.
+		object("v1", "Namespace", "", "org-s", nil),
+		suspend(into(kustomization("tenant", "org-s", agentsName, "./orgs/org-s", nil), "org-s")),
+		object("v1", "Namespace", "", "org-d", nil),
+		into(kustomization("tenant", "org-d", agentsName, "./orgs/org-d", nil), "org-d"),
+		deleting(into(kustomization(fluxNS, "org-d", agentsName, "./old/org-d", nil), "org-d")),
 	)
 	for _, tc := range []struct {
 		name string
@@ -464,6 +473,8 @@ func TestFluxForNamespace(t *testing.T) {
 		{name: "a namespace that no Kustomization lists goes to the one that applies into it", namespace: "org-a", want: "orgs/org-a", wantRepo: "giantswarm/tenant"},
 		{name: "two Kustomizations that apply into a namespace are refused", namespace: "org-b", wantErr: target.ErrAmbiguous},
 		{name: "the labels of a namespace decide over a Kustomization that applies into it", namespace: "org-c", wantErr: target.ErrNotApplied},
+		{name: "a suspended Kustomization applies nothing into a namespace", namespace: "org-s", wantErr: target.ErrNotApplied},
+		{name: "a Kustomization being deleted applies nothing into a namespace", namespace: "org-d", want: "orgs/org-d"},
 		{
 			name:       "on another cluster, only a Kustomization that applies there into the namespace counts",
 			kubeConfig: &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig},
@@ -497,6 +508,30 @@ func TestFluxForNamespace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// suspend sets spec.suspend on the Kustomization ks.
+func suspend(ks *unstructured.Unstructured) *unstructured.Unstructured {
+	ks.Object["spec"].(map[string]any)["suspend"] = true
+	return ks
+}
+
+// deleting marks the Kustomization ks as being deleted, held by its finalizer.
+func deleting(ks *unstructured.Unstructured) *unstructured.Unstructured {
+	now := metav1.Now()
+	ks.SetDeletionTimestamp(&now)
+	ks.SetFinalizers([]string{"finalizers.fluxcd.io"})
+	return ks
+}
+
+func TestFluxForNamespaceRefusedListIsNoAnswer(t *testing.T) {
+	c := client(object("v1", "Namespace", "", "org-a", nil))
+	c.PrependReactor("list", "kustomizations", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(flux.KustomizationGVR.GroupResource(), "", errors.New("no list"))
+	})
+	_, err := flux.NewResolver(c).ForNamespace(t.Context(), "org-a")
+	require.True(t, apierrors.IsForbidden(err), "err = %v", err)
+	require.NotErrorIs(t, err, target.ErrNotApplied)
 }
 
 func TestFluxReportsControllerTransformations(t *testing.T) {
