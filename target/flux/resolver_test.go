@@ -143,10 +143,15 @@ func keeper() *unstructured.Unstructured {
 }
 
 // workload is the cluster flux-system/remote applies to: it holds the
-// Namespace team-a, labelled as applied by that Kustomization, and no Flux
-// object, so a Kustomization or GitRepository read there is not found.
+// Namespace team-a, labelled as applied by that Kustomization, the unlabelled
+// Namespaces org-a and org-r, and no Flux object, so a Kustomization or
+// GitRepository read there is not found.
 func workload() *dynamicfake.FakeDynamicClient {
-	return client(object("v1", "Namespace", "", teamA, fluxLabels(fluxNS, remoteName)))
+	return client(
+		object("v1", "Namespace", "", teamA, fluxLabels(fluxNS, remoteName)),
+		object("v1", "Namespace", "", "org-a", nil),
+		object("v1", "Namespace", "", "org-r", nil),
+	)
 }
 
 // resolver is NewResolver on c, or NewRemoteResolver on c and the workload cluster
@@ -411,6 +416,11 @@ func TestFluxControllerOf(t *testing.T) {
 func TestFluxForNamespace(t *testing.T) {
 	moved := kustomization(fluxNS, "moved", agentsName, "./moved", []string{"_team-c__Namespace"})
 	moved.Object["spec"].(map[string]any)["targetNamespace"] = "elsewhere"
+	// into makes the Kustomization ks apply into namespace.
+	into := func(ks *unstructured.Unstructured, namespace string) *unstructured.Unstructured {
+		ks.Object["spec"].(map[string]any)["targetNamespace"] = namespace
+		return ks
+	}
 	// Namespace team-a also lives on the workload cluster (workload), where
 	// flux-system/remote applies it: a read of it on this cluster names
 	// flux-system/agents instead.
@@ -420,6 +430,22 @@ func TestFluxForNamespace(t *testing.T) {
 		object("v1", "Namespace", "", "team-c", fluxLabels(fluxNS, "moved")),
 		object("v1", "Namespace", "", "live", nil),
 		moved,
+		// Namespaces that something else created and that a Kustomization
+		// applies into: org-a by tenant/org-a alone (flux-system/far applies
+		// into it on another cluster and does not count), org-b by two, and
+		// org-r on the workload cluster by flux-system/org-r.
+		object("v1", "Namespace", "", "org-a", nil),
+		into(kustomization("tenant", "org-a", agentsName, "./orgs/org-a", nil), "org-a"),
+		gitRepository("tenant", agentsName, "https://github.com/giantswarm/tenant", map[string]any{branchKey: branch}),
+		into(applyThrough(kustomization(fluxNS, "far", agentsName, "./far", nil), secretRef("third-kubeconfig")), "org-a"),
+		object("v1", "Namespace", "", "org-b", nil),
+		into(kustomization(fluxNS, "org-b", agentsName, "./orgs/org-b", nil), "org-b"),
+		into(kustomization("tenant", "org-b", agentsName, "./tenant/org-b", nil), "org-b"),
+		into(applyThrough(kustomization(fluxNS, "org-r", agentsName, "./orgs/org-r", nil), secretRef(workloadKubeconfig)), "org-r"),
+		// Namespace org-c carries the labels of flux-system/agents, which
+		// does not list it: the labels decide, not tenant/org-c.
+		object("v1", "Namespace", "", "org-c", fluxLabels(fluxNS, agentsName)),
+		into(kustomization("tenant", "org-c", agentsName, "./orgs/org-c", nil), "org-c"),
 	)
 	for _, tc := range []struct {
 		name string
@@ -428,12 +454,28 @@ func TestFluxForNamespace(t *testing.T) {
 		kubeConfig *types.NamespacedName
 		namespace  string
 		want       string
+		wantRepo   string
 		wantErr    error
 	}{
 		{name: "a new object goes to the directory that applies its namespace", namespace: teamA, want: agentsName},
 		{name: "a namespace whose labels name a Kustomization that does not list it is not applied", namespace: "team-b", wantErr: target.ErrNotApplied},
 		{name: "a namespace without Flux labels is not applied", namespace: "live", wantErr: target.ErrNotApplied},
 		{name: "a Kustomization that moves objects to another namespace is refused", namespace: "team-c", wantErr: target.ErrTargetNamespace},
+		{name: "a namespace that no Kustomization lists goes to the one that applies into it", namespace: "org-a", want: "orgs/org-a", wantRepo: "giantswarm/tenant"},
+		{name: "two Kustomizations that apply into a namespace are refused", namespace: "org-b", wantErr: target.ErrAmbiguous},
+		{name: "the labels of a namespace decide over a Kustomization that applies into it", namespace: "org-c", wantErr: target.ErrNotApplied},
+		{
+			name:       "on another cluster, only a Kustomization that applies there into the namespace counts",
+			kubeConfig: &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig},
+			namespace:  "org-r",
+			want:       "orgs/org-r",
+		},
+		{
+			name:       "on another cluster, a Kustomization that applies into the namespace here does not count",
+			kubeConfig: &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig},
+			namespace:  "org-a",
+			wantErr:    target.ErrNotApplied,
+		},
 		{
 			name:       "on another cluster, a new object goes to the directory that applies the namespace there",
 			kubeConfig: &types.NamespacedName{Namespace: fluxNS, Name: workloadKubeconfig},
@@ -442,10 +484,16 @@ func TestFluxForNamespace(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolver(c, tc.kubeConfig).ForNamespace(context.Background(), tc.namespace)
+			got, err := resolver(c, tc.kubeConfig).ForNamespace(t.Context(), tc.namespace)
 			checkErr(t, err, tc.wantErr)
 			if got.Directory != tc.want {
 				t.Errorf("directory = %q, want %q", got.Directory, tc.want)
+			}
+			if tc.wantRepo != "" {
+				require.Equal(t, tc.wantRepo, got.Repository.String())
+			}
+			if err == nil {
+				require.False(t, got.Controller.Transforms, "a spec.targetNamespace of the namespace itself is no transform")
 			}
 		})
 	}
@@ -455,7 +503,7 @@ func TestFluxReportsControllerTransformations(t *testing.T) {
 	for field, value := range map[string]any{
 		"commonMetadata": map[string]any{"labels": map[string]any{"team": "test"}},
 		"postBuild":      map[string]any{"substitute": map[string]any{"name": "settings"}},
-		"namePrefix":     "prod-", "nameSuffix": "-prod", "targetNamespace": teamA,
+		"namePrefix":     "prod-", "nameSuffix": "-prod", "targetNamespace": "elsewhere",
 		"patches":       []any{map[string]any{"patch": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: listed\n"}},
 		"images":        []any{map[string]any{"name": "server", "newTag": "1.0.0"}},
 		"buildMetadata": []any{"originAnnotations"}, "components": []any{"../component"},
@@ -469,4 +517,13 @@ func TestFluxReportsControllerTransformations(t *testing.T) {
 			require.True(t, resolved.Controller.Transforms)
 		})
 	}
+}
+
+func TestFluxTargetNamespaceOfTheObjectIsNoTransformation(t *testing.T) {
+	kustomization := kustomization(fluxNS, agentsName, agentsName, "./apps", []string{listedID})
+	require.NoError(t, unstructured.SetNestedField(kustomization.Object, teamA, "spec", "targetNamespace"))
+	resolver := flux.NewResolver(client(kustomization, gitRepository(fluxNS, agentsName, "https://github.com/giantswarm/agents", map[string]any{branchKey: branch})))
+	resolved, err := resolver.ForObject(t.Context(), object("v1", "ConfigMap", teamA, "listed", fluxLabels(fluxNS, agentsName)))
+	require.NoError(t, err)
+	require.False(t, resolved.Controller.Transforms)
 }

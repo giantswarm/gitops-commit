@@ -232,6 +232,7 @@ func TestCommitUsesTheNamedLocationOnlyWhenNothingIsFound(t *testing.T) {
 		{name: "no named location for an object nothing applies", resolved: notApplied, reason: commit.ReasonNotGitOpsApplied},
 		{name: "an unconfirmed object is refused even with a named location", resolved: outcome{err: target.ErrUnconfirmed}, named: other, reason: commit.ReasonNotGitOpsApplied},
 		{name: "a rendered object is refused even with a named location", resolved: outcome{err: target.ErrRendered}, named: other, reason: commit.ReasonNotGitOpsApplied},
+		{name: "a namespace that several Kustomizations apply into is refused even with a named location", resolved: outcome{err: target.ErrAmbiguous}, named: other, reason: commit.ReasonLocationConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, c := fixture(t, resolver{objects: map[string]outcome{settings: tc.resolved}}, map[string]string{"other/" + writer + "/settings.yaml": settingsYAML("old")})

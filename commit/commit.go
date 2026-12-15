@@ -238,6 +238,8 @@ func (c *Committer) locate(ctx context.Context, part Part) (target.Target, error
 		return target.Target{}, refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%v: commit once the GitOps controller applied it", err)
 	case errors.Is(err, target.ErrRendered):
 		return target.Target{}, refuse(ReasonNotGitOpsApplied, http.StatusConflict, err, "%v: change the release that renders it", err)
+	case errors.Is(err, target.ErrAmbiguous):
+		return target.Target{}, refuse(ReasonLocationConflict, http.StatusConflict, err, "%v: keep one of them", err)
 	case errors.Is(err, target.ErrNotApplied), errors.Is(err, target.ErrTargetNamespace):
 	default:
 		return target.Target{}, err

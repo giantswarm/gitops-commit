@@ -18,8 +18,8 @@ const (
 	// by a release, or no GitOps location was found or supplied.
 	ReasonNotGitOpsApplied metav1.StatusReason = "NotGitOpsApplied"
 	// ReasonLocationConflict: the location the request names is not the one
-	// the object's controller applies, or the parts land in two repositories
-	// or branches.
+	// the object's controller applies, the parts land in two repositories
+	// or branches, or several controllers apply into the namespace.
 	ReasonLocationConflict metav1.StatusReason = "LocationConflict"
 	// ReasonObjectFileMismatch: the object is applied from another file, or
 	// the expected file does not hold one explicitly matching object.
