@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -530,8 +533,13 @@ func TestGitHubReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 		missing  = "fedcba9876543210fedcba9876543210fedcba98"
 	)
 	mux, gh := server(t)
+	var moved atomic.Bool
 	mux.HandleFunc("GET "+repoPath+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(t, w, map[string]any{refKey: refsHeadPrefix + mainBranch, objectKey: map[string]any{shaKey: head}})
+		sha := head
+		if moved.Load() {
+			sha = missing
+		}
+		writeJSON(t, w, map[string]any{refKey: refsHeadPrefix + mainBranch, objectKey: map[string]any{shaKey: sha}})
 	})
 	mux.HandleFunc("GET "+repoPath+"/git/trees/"+head, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(t, w, map[string]any{shaKey: treeSHA, treeKey: []map[string]any{{pathKey: kustomizationPath, typeKey: blobType}}})
@@ -558,10 +566,18 @@ func TestGitHubReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 	if err != nil || strings.Join(paths, ",") != kustomizationPath {
 		t.Fatalf("ListFiles at the SHA = %q, %v", paths, err)
 	}
-	got, err := gh.ReadFile(ctx, repoA, sha, paths[0])
-	if err != nil || string(got) != "resources: []" {
-		t.Fatalf("ReadFile at the SHA = %q, %v", got, err)
-	}
+	moved.Store(true)
+	current, err := gh.Head(ctx, repoA, mainBranch)
+	require.NoError(t, err)
+	require.Equal(t, missing, current)
+
+	got, err := forge.ReadFilesAt(ctx, gh, repoA, sha, paths, 2)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("resources: []")}, got)
+	got, err = forge.ReadFilesAt(ctx, gh, repoA, sha, []string{"a/missing.yaml"}, 2)
+	require.ErrorIs(t, err, forge.ErrFileNotFound)
+	require.ErrorContains(t, err, "a/missing.yaml")
+	require.Nil(t, got)
 	if _, err := gh.ReadFile(ctx, repoA, missing, kustomizationPath); !errors.Is(err, forge.ErrFileNotFound) {
 		t.Errorf("ReadFile at a missing commit: want ErrFileNotFound, got %v", err)
 	}
@@ -573,6 +589,48 @@ func TestGitHubReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 	}
 	if _, err := refusing(t, http.StatusUnauthorized).Head(ctx, repoA, mainBranch); !errors.Is(err, forge.ErrAuth) {
 		t.Errorf("Head refused: want ErrAuth, got %v", err)
+	}
+}
+
+func TestGitHubReadFilesAtBoundsAndCancelsReads(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	mux, gh := server(t)
+	started := make(chan string, 3)
+	var requests atomic.Int32
+	mux.HandleFunc("GET /api/v3/repos/acme/management-clusters/contents/{file}", func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		started <- r.PathValue("file")
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	type result struct {
+		files [][]byte
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		files, err := forge.ReadFilesAt(ctx, gh, repoA, sha, []string{"a.yaml", "b.yaml", "queued.yaml"}, 2)
+		done <- result{files, err}
+	}()
+	var inFlight []string
+	for range 2 {
+		select {
+		case path := <-started:
+			inFlight = append(inFlight, path)
+		case <-ctx.Done():
+			t.Fatal("two reads did not start concurrently")
+		}
+	}
+	cancel()
+	select {
+	case got := <-done:
+		require.ElementsMatch(t, []string{"a.yaml", "b.yaml"}, inFlight)
+		require.EqualValues(t, 2, requests.Load())
+		require.ErrorIs(t, got.err, context.Canceled)
+		require.Nil(t, got.files)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reads did not exit after cancellation")
 	}
 }
 
