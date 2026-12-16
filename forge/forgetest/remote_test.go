@@ -1,11 +1,14 @@
 package forgetest
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/giantswarm/gitops-commit/forge"
 )
@@ -514,20 +517,24 @@ func TestFakeReadsOneRevisionAtTheHeadItResolved(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
-	for _, p := range paths {
-		content, err := f.ReadFile(ctx, repoA, sha, p)
-		if err != nil {
-			t.Fatalf("ReadFile(%s) at the resolved commit after a later commit: %v", p, err)
-		}
-		got[p] = string(content)
-	}
-	want := map[string]string{orgA: contentA, orgB: "org b"}
-	if !maps.Equal(got, want) {
-		t.Errorf("at the resolved commit = %v, want %v", got, want)
-	}
+	slices.Reverse(paths)
+	got, err := forge.ReadFilesAt(ctx, f, repoA, sha, paths, 2)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{[]byte("org b"), []byte(contentA)}, got)
+
+	got, err = forge.ReadFilesAt(ctx, f, repoA, sha, []string{orgB, movedA}, 2)
+	require.ErrorIs(t, err, forge.ErrFileNotFound)
+	require.ErrorContains(t, err, movedA)
+	require.Nil(t, got)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	got, err = forge.ReadFilesAt(canceled, f, repoA, sha, paths, 2)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, got)
+
 	// The branch name reads the new head, as before.
-	want = map[string]string{movedA: contentA, orgB: "org b v2"}
+	want := map[string]string{movedA: contentA, orgB: "org b v2"}
 	if got := readAll(t, f, mainBranch, "orgs"); !maps.Equal(got, want) {
 		t.Errorf("at the branch = %v, want %v", got, want)
 	}

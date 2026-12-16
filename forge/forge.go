@@ -25,9 +25,7 @@
 //
 //	sha, err := gh.Head(ctx, repo, "main")
 //	paths, err := gh.ListFiles(ctx, repo, sha, dir)
-//	for _, p := range paths {
-//		content, err := gh.ReadFile(ctx, repo, sha, p)
-//	}
+//	files, err := ReadFilesAt(ctx, gh, repo, sha, paths, 8)
 package forge
 
 import (
