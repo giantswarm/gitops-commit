@@ -188,6 +188,8 @@ After selecting paths from the pinned listing, use `forge.ReadFilesAt(ctx, r, re
 
 The GitLab reader implements `HeadReader`, `Reader`, `Lister`, and `Linker`. It pins the revision before paginating a repository tree. For a list followed by several reads, resolve the head once and pass the same SHA to all calls.
 
+`ReadCommit` retrieves the SHA and commit date for a ref by full project path or numeric GitLab project ID. Use `NewWithAPI` when the API has its own address or base path. Web links still use the configured web URL.
+
 #### Open a pull request
 
 `Open` takes a `Remote`, a `Request` containing the head branch, title and body, and one `Change` per location. For each repository it creates one branch, one commit containing all changes, and one pull request using the caller's title and body. A path with nil content is deleted.

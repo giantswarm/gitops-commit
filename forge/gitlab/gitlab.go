@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/internal/remote"
@@ -20,6 +21,7 @@ import (
 // Reader reads repositories on one GitLab instance using the caller's HTTP client.
 type Reader struct {
 	web    *url.URL
+	api    *url.URL
 	client http.Client
 }
 
@@ -33,13 +35,25 @@ var (
 // New builds a reader for a configured GitLab web URL. The client supplies
 // credentials scoped to that instance. A nil client reads public repositories.
 func New(webURL string, client *http.Client) (*Reader, error) {
+	return NewWithAPI(webURL, "", client)
+}
+
+// NewWithAPI builds a reader with API requests sent to apiURL. An empty
+// apiURL uses the GitLab v4 API under webURL.
+func NewWithAPI(webURL, apiURL string, client *http.Client) (*Reader, error) {
 	if webURL == "" {
 		webURL = "https://gitlab.com"
 	}
-	web, err := url.Parse(webURL)
-	if err != nil || (web.Scheme != "http" && web.Scheme != "https") || web.Hostname() == "" ||
-		web.User != nil || web.RawQuery != "" || web.ForceQuery || web.Fragment != "" {
-		return nil, fmt.Errorf("%w: expected an absolute GitLab web URL", forge.ErrInvalidRequest)
+	web, err := parseBaseURL(webURL, "web")
+	if err != nil {
+		return nil, err
+	}
+	api := withEscapedPath(web, "api", "v4")
+	if apiURL != "" {
+		api, err = parseBaseURL(apiURL, "API")
+		if err != nil {
+			return nil, err
+		}
 	}
 	if client == nil {
 		client = http.DefaultClient
@@ -49,7 +63,16 @@ func New(webURL string, client *http.Client) (*Reader, error) {
 	scoped.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return &Reader{web: web, client: scoped}, nil
+	return &Reader{web: web, api: api, client: scoped}, nil
+}
+
+func parseBaseURL(raw, kind string) (*url.URL, error) {
+	base, err := url.Parse(raw)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
+		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
+		return nil, fmt.Errorf("%w: expected an absolute GitLab %s URL", forge.ErrInvalidRequest, kind)
+	}
+	return base, nil
 }
 
 // Head returns the commit at the head of branch.
@@ -160,20 +183,40 @@ func (g *Reader) ListFiles(ctx context.Context, repo forge.Repository, ref, dir 
 
 func (g *Reader) resolve(ctx context.Context, repo forge.Repository, ref string) (string, error) {
 	const operation = forge.OpListFiles
-	endpoint := g.endpoint(repo, "commits", url.PathEscape(ref))
-	endpoint.RawQuery = "stats=false"
-	var result struct {
-		ID string `json:"id"`
-	}
-	_, err := g.readJSON(ctx, operation, endpoint, &result)
+	commit, err := g.readCommit(ctx, operation, repo.String(), ref)
 	var status *statusError
 	if remote.IsCommitSHA(ref) && errors.As(err, &status) && status.code == http.StatusNotFound {
 		return "", fmt.Errorf("%s: %w", operation, forge.ErrFileNotFound)
 	}
-	if err != nil {
-		return "", err
+	return commit.ID, err
+}
+
+// Commit is the identity and committed date of a GitLab repository revision.
+type Commit struct {
+	ID          string    `json:"id"`
+	CommittedAt time.Time `json:"committed_date"`
+}
+
+// ReadCommit resolves ref in a project named by its numeric ID or full path.
+func (g *Reader) ReadCommit(ctx context.Context, project, ref string) (Commit, error) {
+	const operation = "read commit"
+	if !validPath(project) || !validPath(ref) {
+		return Commit{}, fmt.Errorf("%s: %w: invalid project or ref", operation, forge.ErrInvalidRequest)
 	}
-	return commitID(operation, result.ID)
+	return g.readCommit(ctx, operation, project, ref)
+}
+
+func (g *Reader) readCommit(ctx context.Context, operation, project, ref string) (Commit, error) {
+	endpoint := g.projectEndpoint(project, "commits", url.PathEscape(ref))
+	endpoint.RawQuery = "stats=false"
+	var result Commit
+	if _, err := g.readJSON(ctx, operation, endpoint, &result); err != nil {
+		return Commit{}, err
+	}
+	if _, err := commitID(operation, result.ID); err != nil {
+		return Commit{}, err
+	}
+	return result, nil
 }
 
 func commitID(operation, value string) (string, error) {
@@ -210,7 +253,7 @@ func (g *Reader) CommitURL(repo forge.Repository, sha string) string {
 	if validateRepository(repo) != nil || !remote.IsCommitSHA(sha) {
 		return ""
 	}
-	return g.withEscapedPath(escapePath(repo.String()), "-", "commit", url.PathEscape(sha)).String()
+	return withEscapedPath(g.web, escapePath(repo.String()), "-", "commit", url.PathEscape(sha)).String()
 }
 
 // FileURL links to a file at ref on the GitLab web interface.
@@ -218,7 +261,7 @@ func (g *Reader) FileURL(repo forge.Repository, ref, path string) string {
 	if validateRepository(repo) != nil || !validPath(ref) || !validPath(path) {
 		return ""
 	}
-	return g.withEscapedPath(escapePath(repo.String()), "-", "blob", url.PathEscape(ref), escapePath(path)).String()
+	return withEscapedPath(g.web, escapePath(repo.String()), "-", "blob", url.PathEscape(ref), escapePath(path)).String()
 }
 
 func escapePath(path string) string {
@@ -246,12 +289,16 @@ func validPath(path string) bool {
 }
 
 func (g *Reader) endpoint(repo forge.Repository, segments ...string) *url.URL {
-	path := []string{"api", "v4", "projects", url.PathEscape(repo.String()), "repository"}
-	return g.withEscapedPath(append(path, segments...)...)
+	return g.projectEndpoint(repo.String(), segments...)
 }
 
-func (g *Reader) withEscapedPath(segments ...string) *url.URL {
-	target := *g.web
+func (g *Reader) projectEndpoint(project string, segments ...string) *url.URL {
+	path := []string{"projects", url.PathEscape(project), "repository"}
+	return withEscapedPath(g.api, append(path, segments...)...)
+}
+
+func withEscapedPath(base *url.URL, segments ...string) *url.URL {
+	target := *base
 	target.RawPath = strings.TrimRight(target.EscapedPath(), "/") + "/" + strings.Join(segments, "/")
 	// EscapedPath and each caller-supplied segment already have valid percent encoding.
 	target.Path, _ = url.PathUnescape(target.RawPath)
