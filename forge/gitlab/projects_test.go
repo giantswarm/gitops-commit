@@ -1,6 +1,7 @@
 package gitlab_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,10 @@ import (
 	"github.com/giantswarm/gitops-commit/forge/gitlab"
 )
 
-const trueQueryValue = "true"
+const (
+	trueQueryValue  = "true"
+	falseQueryValue = "false"
+)
 
 func TestReadProjectMetadataFromConfiguredAPI(t *testing.T) {
 	const projectJSON = `{
@@ -64,7 +68,7 @@ func TestGitLabProjectDiscovery(t *testing.T) {
 		query := request.URL.Query()
 		switch request.URL.EscapedPath() {
 		case groupPath:
-			if query.Get("include_subgroups") != trueQueryValue || query.Get("with_shared") != "false" ||
+			if query.Get("include_subgroups") != trueQueryValue || query.Get("with_shared") != falseQueryValue ||
 				query.Get("statistics") != trueQueryValue || query.Get("order_by") != "id" {
 				t.Errorf("project listing changed filters: %v", query)
 			}
@@ -128,4 +132,44 @@ func TestGitLabProjectDiscovery(t *testing.T) {
 	languages, err := reader.ProjectLanguages(t.Context(), "4")
 	require.NoError(t, err)
 	require.Equal(t, map[string]float64{"Go": 80, "Shell": 20}, languages)
+}
+
+func TestProjectPagesUseTheLastPageToReadConcurrently(t *testing.T) {
+	thirdPageStarted := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		query := request.URL.Query()
+		if request.URL.Path != "/api/v4/groups/group/projects" || query.Get("with_shared") != falseQueryValue {
+			t.Errorf("pagination changed the endpoint or filters: %s", request.URL)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch query.Get("page") {
+		case "1":
+			writer.Header().Set("Link", `<https://elsewhere.invalid/other?page=2>; rel="next", <https://elsewhere.invalid/other?page=3&with_shared=true>; rel="last"`)
+			_, _ = fmt.Fprint(writer, `[{"id":1}]`)
+		case "2":
+			select {
+			case <-thirdPageStarted:
+			case <-request.Context().Done():
+				return
+			}
+			_, _ = fmt.Fprint(writer, `[{"id":2}]`)
+		case "3":
+			close(thirdPageStarted)
+			_, _ = fmt.Fprint(writer, `[{"id":3}]`)
+		default:
+			t.Errorf("unexpected page: %v", query)
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}))
+	t.Cleanup(server.Close)
+	reader, err := gitlab.New(server.URL, server.Client())
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	projects, found, err := reader.ListGroupProjects(ctx, "group", gitlab.GroupProjectOptions{})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, []gitlab.Project{{ID: 1}, {ID: 2}, {ID: 3}}, projects)
 }

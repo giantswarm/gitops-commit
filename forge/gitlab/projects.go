@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/giantswarm/gitops-commit/forge"
 )
@@ -159,10 +163,7 @@ func readPages[T any](ctx context.Context, g *Reader, operation string, endpoint
 	query.Set("per_page", "100")
 	var result []T
 	for page := 1; ; {
-		query.Set("page", strconv.Itoa(page))
-		endpoint.RawQuery = query.Encode()
-		var items []T
-		headers, err := g.readJSON(ctx, operation, endpoint, &items)
+		items, headers, err := readPage[T](ctx, g, operation, endpoint, query, page)
 		if allowMissing && page == 1 && isNotFound(err) {
 			return nil, false, nil
 		}
@@ -177,8 +178,63 @@ func readPages[T any](ctx context.Context, g *Reader, operation string, endpoint
 		if next == 0 {
 			return result, true, nil
 		}
+		if page == 1 && next == 2 {
+			if last := lastOffset(headers); last >= next {
+				result, err = readKnownPages(ctx, g, operation, endpoint, query, result, last)
+				return result, err == nil, err
+			}
+		}
 		page = next
 	}
+}
+
+func readPage[T any](ctx context.Context, g *Reader, operation string, endpoint *url.URL, filters url.Values, page int) ([]T, http.Header, error) {
+	query := maps.Clone(filters)
+	query.Set("page", strconv.Itoa(page))
+	target := *endpoint
+	target.RawQuery = query.Encode()
+	var items []T
+	headers, err := g.readJSON(ctx, operation, &target, &items)
+	return items, headers, err
+}
+
+func readKnownPages[T any](ctx context.Context, g *Reader, operation string, endpoint *url.URL, query url.Values, result []T, last int) ([]T, error) {
+	const batchSize = 8
+	for fetched := 1; fetched < last; {
+		pages := make([][]T, min(batchSize, last-fetched))
+		group, groupContext := errgroup.WithContext(ctx)
+		for i := range pages {
+			page := fetched + i + 1
+			group.Go(func() error {
+				items, _, err := readPage[T](groupContext, g, operation, endpoint, query, page)
+				pages[i] = items
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, err
+		}
+		for _, items := range pages {
+			result = append(result, items...)
+		}
+		fetched += len(pages)
+	}
+	return result, nil
+}
+
+var lastLink = regexp.MustCompile(`<([^>]+)>;[ \t]*rel="last"`)
+
+func lastOffset(headers http.Header) int {
+	for _, header := range headers.Values("Link") {
+		if match := lastLink.FindStringSubmatch(header); match != nil {
+			link, err := url.Parse(match[1])
+			if err == nil {
+				page, _ := strconv.Atoi(link.Query().Get("page"))
+				return page
+			}
+		}
+	}
+	return 0
 }
 
 func nextOffset(headers http.Header, current int) (int, error) {

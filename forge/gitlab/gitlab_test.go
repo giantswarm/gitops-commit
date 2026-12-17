@@ -91,7 +91,7 @@ func TestReadPinnedRevision(t *testing.T) {
 
 func TestMissingFileDirectoryAndRevision(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.URL.Query().Get("stats") == "false" && request.URL.Query().Get("ref") == "" &&
+		if request.URL.Query().Get("stats") == falseQueryValue && request.URL.Query().Get("ref") == "" &&
 			request.URL.EscapedPath() == "/api/v4/projects/group%2Fteam%2Frepo/repository/commits/main" {
 			_, _ = fmt.Fprintf(writer, `{"id":%q}`, commit)
 			return
