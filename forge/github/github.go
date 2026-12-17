@@ -846,13 +846,29 @@ func (g *Remote) webURL(segments ...string) string {
 // CanReadRepository implements forge.RepositoryAccess with GET /repos/{owner}/{repo}: 404 is
 // false, a refused token an AuthError.
 func (g *Remote) CanReadRepository(ctx context.Context, repo forge.Repository) (bool, error) {
-	_, _, err := g.gh.Repositories.Get(ctx, repo.Owner, repo.Name)
+	_, found, err := g.ReadRepository(ctx, repo)
+	return found, err
+}
+
+// ReadRepository implements forge.RepositoryReader with a single GitHub API request.
+func (g *Remote) ReadRepository(ctx context.Context, repo forge.Repository) (forge.RepositoryMetadata, bool, error) {
+	record, _, err := g.gh.Repositories.Get(ctx, repo.Owner, repo.Name)
 	switch {
 	case err == nil:
-		return true, nil
+		return forge.RepositoryMetadata{
+			Repository:    forge.Repository{Owner: record.GetOwner().GetLogin(), Name: record.GetName()},
+			DefaultBranch: record.GetDefaultBranch(),
+			CloneURL:      record.GetCloneURL(),
+			PushedAt:      record.GetPushedAt().Time,
+			SizeKiB:       int64(record.GetSize()),
+			Language:      record.GetLanguage(),
+			Topics:        record.Topics,
+			Archived:      record.GetArchived(),
+			Fork:          record.GetFork(),
+		}, true, nil
 	case hasStatus(err, http.StatusNotFound):
-		return false, nil
+		return forge.RepositoryMetadata{}, false, nil
 	default:
-		return false, wrap(forge.OpReadRepository, err)
+		return forge.RepositoryMetadata{}, false, wrap(forge.OpReadRepository, err)
 	}
 }

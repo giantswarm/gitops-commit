@@ -36,12 +36,34 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/giantswarm/gitops-commit/provenance"
 )
 
 // Repository is the GitHub repository a change lands in.
 type Repository = provenance.Repository
+
+// RepositoryMetadata describes a repository as seen by the caller's credential.
+type RepositoryMetadata struct {
+	Repository    Repository
+	DefaultBranch string
+	CloneURL      string
+	PushedAt      time.Time
+	// SizeKiB is the repository size reported by the host.
+	SizeKiB  int64
+	Language string
+	Topics   []string
+	Archived bool
+	Fork     bool
+}
+
+// RepositoryReader reads metadata for a single repository.
+type RepositoryReader interface {
+	// ReadRepository returns false for a repository the host reports as missing.
+	// An authentication or permission refusal is returned as ErrAuth.
+	ReadRepository(ctx context.Context, repo Repository) (RepositoryMetadata, bool, error)
+}
 
 // Change is the set of files for one location: the repository, the base
 // branch and the repository-relative paths the files land at.
