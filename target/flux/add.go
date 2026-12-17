@@ -4,13 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
-const (
-	kustomizeGroup = "kustomize.toolkit.fluxcd.io"
-	sourceGroup    = "source.toolkit.fluxcd.io"
-	kindKustomize  = "Kustomization"
-)
+const kindKustomize = "Kustomization"
 
 // ErrUnknownObject is returned by Add for an object that is neither a Flux
 // Kustomization nor a Flux GitRepository, and by KustomizationOf for a
@@ -22,82 +23,68 @@ var ErrUnknownObject = errors.New("not a flux kustomization or git repository")
 // GitRepository. Any other apiVersion/kind is an error: the caller hands over
 // the Flux objects it read, nothing else.
 func (f *Objects) Add(obj map[string]any) error {
-	apiVersion := stringAt(obj, "apiVersion")
+	object := unstructured.Unstructured{Object: obj}
+	apiVersion := object.GetAPIVersion()
 	group, _, _ := strings.Cut(apiVersion, "/")
-	kind := stringAt(obj, "kind")
-	name := stringAt(obj, "metadata", "name")
-	namespace := stringAt(obj, "metadata", "namespace")
+	kind, name, namespace := object.GetKind(), object.GetName(), object.GetNamespace()
 	if name == "" || namespace == "" {
 		return fmt.Errorf("%s %s: metadata.name and metadata.namespace are required", apiVersion, kind)
 	}
 	switch {
-	case group == kustomizeGroup && kind == kindKustomize:
+	case group == kustomizev1.GroupVersion.Group && kind == kindKustomize:
+		var decoded kustomizev1.Kustomization
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj, &decoded); err != nil {
+			return fmt.Errorf("decode Kustomization %s/%s: %w", namespace, name, err)
+		}
+		spec := decoded.Spec
+		// The layout uses the interval text as it appears in the parent object.
+		interval, _, _ := unstructured.NestedString(obj, "spec", "interval")
+		timeout, _, _ := unstructured.NestedString(obj, "spec", "timeout")
 		f.Kustomizations = append(f.Kustomizations, Kustomization{
 			Name:      name,
 			Namespace: namespace,
 			SourceRef: SourceRef{
-				Kind:      stringAt(obj, "spec", "sourceRef", "kind"),
-				Name:      stringAt(obj, "spec", "sourceRef", "name"),
-				Namespace: stringAt(obj, "spec", "sourceRef", "namespace"),
+				Kind:      spec.SourceRef.Kind,
+				Name:      spec.SourceRef.Name,
+				Namespace: spec.SourceRef.Namespace,
 			},
-			Path:               stringAt(obj, "spec", "path"),
-			ServiceAccountName: stringAt(obj, "spec", "serviceAccountName"),
-			Interval:           stringAt(obj, "spec", "interval"),
-			Timeout:            stringAt(obj, "spec", "timeout"),
-			Prune:              boolAt(obj, "spec", "prune"),
-			Decryption:         decryptionAt(obj),
+			Path:               spec.Path,
+			ServiceAccountName: spec.ServiceAccountName,
+			Interval:           interval,
+			Timeout:            timeout,
+			Prune:              spec.Prune,
+			Decryption:         decryptionFrom(spec.Decryption),
 		})
-	case group == sourceGroup && kind == KindGitRepository:
-		f.GitRepositories = append(f.GitRepositories, GitRepository{
-			Name:      name,
-			Namespace: namespace,
-			URL:       stringAt(obj, "spec", "url"),
-			Branch:    stringAt(obj, "spec", "ref", "branch"),
-			Tag:       stringAt(obj, "spec", "ref", "tag"),
-			SemVer:    stringAt(obj, "spec", "ref", "semver"),
-			RefName:   stringAt(obj, "spec", "ref", "name"),
-			Commit:    stringAt(obj, "spec", "ref", "commit"),
-		})
+	case group == sourcev1.GroupVersion.Group && kind == KindGitRepository:
+		var decoded sourcev1.GitRepository
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj, &decoded); err != nil {
+			return fmt.Errorf("decode GitRepository %s/%s: %w", namespace, name, err)
+		}
+		repo := GitRepository{Name: name, Namespace: namespace, URL: decoded.Spec.URL}
+		if ref := decoded.Spec.Reference; ref != nil {
+			repo.Branch = ref.Branch
+			repo.Tag = ref.Tag
+			repo.SemVer = ref.SemVer
+			repo.RefName = ref.Name
+			repo.Commit = ref.Commit
+		}
+		f.GitRepositories = append(f.GitRepositories, repo)
 	default:
 		return fmt.Errorf("%w: %s %s %s/%s", ErrUnknownObject, apiVersion, kind, namespace, name)
 	}
 	return nil
 }
 
-// decryptionAt returns the object's spec.decryption, nil when it has none.
-func decryptionAt(obj map[string]any) *Decryption {
-	provider := stringAt(obj, "spec", "decryption", "provider")
-	if provider == "" {
+func decryptionFrom(source *kustomizev1.Decryption) *Decryption {
+	if source == nil || source.Provider == "" {
 		return nil
 	}
-	return &Decryption{
-		Provider:           provider,
-		SecretRef:          stringAt(obj, "spec", "decryption", "secretRef", "name"),
-		ServiceAccountName: stringAt(obj, "spec", "decryption", "serviceAccountName"),
+	decryption := &Decryption{
+		Provider:           source.Provider,
+		ServiceAccountName: source.ServiceAccountName,
 	}
-}
-
-// boolAt returns the bool at the nested keys, false when absent or not a bool.
-func boolAt(obj map[string]any, keys ...string) bool {
-	v, _ := valueAt(obj, keys...).(bool)
-	return v
-}
-
-// stringAt returns the string at the nested keys, "" when absent or not a string.
-func stringAt(obj map[string]any, keys ...string) string {
-	s, _ := valueAt(obj, keys...).(string)
-	return s
-}
-
-// valueAt returns the value at the nested keys, nil when absent.
-func valueAt(obj map[string]any, keys ...string) any {
-	var current any = obj
-	for _, key := range keys {
-		m, ok := current.(map[string]any)
-		if !ok {
-			return nil
-		}
-		current = m[key]
+	if source.SecretRef != nil {
+		decryption.SecretRef = source.SecretRef.Name
 	}
-	return current
+	return decryption
 }
