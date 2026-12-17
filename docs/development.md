@@ -225,4 +225,10 @@ Creation and lookup are not atomic. A second lookup detects competing creates an
 
 `RepositoryAccess.CanReadRepository` checks whether the remote's identity can read a repository. GitHub's 404 returns false; refused credentials and request failures remain errors. `AuthError.Write()` recognizes the enumerated write operations; false for an unknown operation does not establish read access.
 
+GitHub remotes also implement `RepositoryReader.ReadRepository`. It returns
+the repository's canonical name, default branch, HTTPS clone URL, push time,
+size, language, topics, and archive and fork status in the same request that
+checks access. It uses the remote's caller credential and the same missing
+repository and refusal behavior as `CanReadRepository`.
+
 `forge.Change.BaseSHA` pins the commit used to compose a change. `commit.Committer` reads every part and validates file identities at that commit, then branches from it. Concurrent edits to the target branch remain changes for Git's three-way merge. The added-file preflight still checks the current base and refuses a create collision before writing a branch.

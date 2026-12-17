@@ -849,6 +849,50 @@ func TestCanReadRepository(t *testing.T) {
 	}
 }
 
+func TestReadRepository(t *testing.T) {
+	mux, remote := server(t)
+	var requests atomic.Int32
+	pushedAt := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	mux.HandleFunc("GET /api/v3/repos/acme/fleet", func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer the-persons-value-never-logged" {
+			t.Error("repository request did not use the caller's credential")
+		}
+		writeJSON(t, w, map[string]any{
+			"owner": map[string]string{"login": "Acme"}, "name": "Fleet",
+			"default_branch": "main", "clone_url": "https://git.example/acme/fleet.git",
+			"pushed_at": pushedAt, "size": 42, "language": "Go", "topics": []string{"gitops"},
+			"archived": true, "fork": true,
+		})
+	})
+	mux.HandleFunc("GET /api/v3/repos/acme/hidden", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("GET /api/v3/repos/acme/forbidden", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	var reader forge.RepositoryReader = remote
+	got, found, err := reader.ReadRepository(t.Context(), forge.Repository{Owner: repoA.Owner, Name: "fleet"})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, forge.RepositoryMetadata{
+		Repository:    forge.Repository{Owner: "Acme", Name: "Fleet"},
+		DefaultBranch: "main", CloneURL: "https://git.example/acme/fleet.git",
+		PushedAt: pushedAt, SizeKiB: 42, Language: "Go", Topics: []string{"gitops"},
+		Archived: true, Fork: true,
+	}, got)
+	require.EqualValues(t, 1, requests.Load())
+
+	got, found, err = reader.ReadRepository(t.Context(), forge.Repository{Owner: repoA.Owner, Name: "hidden"})
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Empty(t, got)
+
+	_, found, err = reader.ReadRepository(t.Context(), forge.Repository{Owner: repoA.Owner, Name: "forbidden"})
+	require.ErrorIs(t, err, forge.ErrAuth)
+	require.False(t, found)
+}
+
 func TestGitHubCreateBranchCutsAtACommitSHA(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	mux, gh := server(t)
