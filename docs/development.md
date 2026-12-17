@@ -182,6 +182,12 @@ After selecting paths from the pinned listing, use `forge.ReadFilesAt(ctx, r, re
 
 `MergedFiles`, available through the `MergedFilesLister` interface on the GitHub and test remotes, lists the files a merged pull request added, modified, removed or renamed, with the previous path of a renamed file. A caller uses it to confirm that a specific merge removed a file, not only that the file is gone from the base. `Removes` reports whether a listing removes a path, either by deleting it or by renaming it. The test remote reports a moved file as a rename only when its content did not change. A pull request that is not merged returns `ErrNotMerged`. On GitHub, a listing that cannot hold every changed file, beyond GitHub's limit of 3000, returns an error instead of a partial list.
 
+#### Read a GitLab repository
+
+`forge/gitlab.New` takes the GitLab web URL and an HTTP client carrying credentials for that instance. Include the installation's base path where applicable. Set `forge.Repository.Owner` to the entire namespace (for example, `group/team`) and `Name` to the last segment of the canonical project path. Update the path when a project moves, since the client refuses redirects.
+
+The GitLab reader implements `HeadReader`, `Reader`, `Lister`, and `Linker`. It pins the revision before paginating a repository tree. For a list followed by several reads, resolve the head once and pass the same SHA to all calls.
+
 #### Open a pull request
 
 `Open` takes a `Remote`, a `Request` containing the head branch, title and body, and one `Change` per location. For each repository it creates one branch, one commit containing all changes, and one pull request using the caller's title and body. A path with nil content is deleted.
