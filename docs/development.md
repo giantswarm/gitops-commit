@@ -188,6 +188,14 @@ After selecting paths from the pinned listing, use `forge.ReadFilesAt(ctx, r, re
 
 The GitLab reader implements `HeadReader`, `Reader`, `Lister`, and `Linker`. It pins the revision before paginating a repository tree. For a list followed by several reads, resolve the head once and pass the same SHA to all calls.
 
+`ReadProject` accepts a numeric ID or a full path. It returns GitLab's project
+metadata, including repository size in bytes when requested and available.
+`ListGroupProjects` and `ListUserProjects` page through projects visible to
+the caller. The group listing exposes subgroup and shared-project filters.
+`CurrentUser`, `ListGroups`, and `ProjectLanguages` use the same configured API
+endpoint and caller HTTP client. Use `ReadCommit` for the default branch's
+commit date. `Project.LastActivityAt` describes activity on the project.
+
 `ReadCommit` retrieves the SHA and commit date for a ref by full project path or numeric GitLab project ID. Use `NewWithAPI` when the API has its own address or base path. Web links still use the configured web URL.
 
 #### Open a pull request
