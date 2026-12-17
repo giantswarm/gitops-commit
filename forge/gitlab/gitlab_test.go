@@ -52,7 +52,7 @@ func TestReadPinnedRevision(t *testing.T) {
 			_, _ = writer.Write([]byte{0, 0xff})
 		case projectPath + "tree":
 			query := request.URL.Query()
-			if query.Get("ref") != commit || query.Get("path") != "dir" || query.Get("recursive") != "true" || query.Get("pagination") != "keyset" {
+			if query.Get("ref") != commit || query.Get("path") != "dir" || query.Get("recursive") != trueQueryValue || query.Get("pagination") != "keyset" {
 				t.Errorf("unexpected tree query: %v", query)
 			}
 			switch query.Get("page_token") {
