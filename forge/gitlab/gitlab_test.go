@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,6 +16,26 @@ import (
 const commit = "1234567890abcdef1234567890abcdef12345678"
 
 var project = forge.Repository{Owner: "group/team", Name: "repo"}
+
+func TestReadCommitFromConfiguredAPI(t *testing.T) {
+	const committedAt = "2026-12-17T01:02:03Z"
+	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.EscapedPath() != "/proxy/projects/42/repository/commits/feature%2Fbranch" {
+			t.Errorf("unexpected path: %s", request.URL.EscapedPath())
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(writer, `{"id":%q,"committed_date":%q}`, commit, committedAt)
+	}))
+	t.Cleanup(api.Close)
+	reader, err := gitlab.NewWithAPI("https://gitlab.example", api.URL+"/proxy", api.Client())
+	require.NoError(t, err)
+	revision, err := reader.ReadCommit(t.Context(), "42", "feature/branch")
+	require.NoError(t, err)
+	require.Equal(t, commit, revision.ID)
+	require.Equal(t, committedAt, revision.CommittedAt.Format(time.RFC3339))
+	require.Equal(t, "https://gitlab.example/group/team/repo/-/commit/"+commit, reader.CommitURL(project, revision.ID))
+}
 
 func TestReadPinnedRevision(t *testing.T) {
 	const projectPath = "/gitlab/api/v4/projects/group%2Fteam%2Frepo/repository/"
