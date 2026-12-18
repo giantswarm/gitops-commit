@@ -150,6 +150,7 @@ type options struct {
 	encrypted    map[string]bool
 	noTransforms bool
 	revision     string
+	controller   []byte
 }
 
 // ErrUnsupportedKustomization refuses settings outside the resource-only
@@ -280,6 +281,12 @@ func Build(ctx context.Context, r forge.Reader, dir Directory, write map[string]
 		return nil, err
 	}
 	if len(b.plan.Files) == 0 {
+		return b.done(), nil
+	}
+	if b.opts.controller != nil {
+		if err := b.controller(b.opts.controller, emptied, false); err != nil {
+			return nil, err
+		}
 		return b.done(), nil
 	}
 	if err := b.parent(emptied); err != nil {
