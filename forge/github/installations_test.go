@@ -42,25 +42,25 @@ func TestAppInstallationDiscovery(t *testing.T) {
 	t.Cleanup(github.Close)
 	remote, err := New("fixture", WithBaseURL(github.URL), WithHTTPClient(github.Client()))
 	require.NoError(t, err)
-	login, err := remote.AuthenticatedLogin(t.Context())
+	login, err := remote.AuthenticatedUserLogin(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "alice", login)
 
-	accounts, err := remote.UserInstallationAccounts(t.Context())
+	accounts, err := remote.ListUserInstallationAccounts(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, []Account{{Login: "alice", Type: "User"}}, accounts)
+	require.Equal(t, []InstallationAccount{{Login: "alice", Type: "User"}}, accounts)
 
-	id, found, err := remote.FindInstallation(t.Context(), login)
+	id, found, err := remote.FindInstallationID(t.Context(), login)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.EqualValues(t, 42, id)
-	token, expires, err := remote.InstallationToken(t.Context(), id)
+	token, expires, err := remote.CreateInstallationAccessToken(t.Context(), id)
 	require.NoError(t, err)
 	require.Equal(t, "installation-fixture", token)
 	require.False(t, expires.IsZero())
 
 	want := forge.Repository{Owner: "alice", Name: "infra"}
-	repositories, err := remote.InstallationRepositories(t.Context())
+	repositories, err := remote.ListInstallationRepositories(t.Context())
 	require.NoError(t, err)
 	require.Len(t, repositories, 1)
 	require.Equal(t, want, repositories[0].Repository)
@@ -71,4 +71,44 @@ func TestAppInstallationDiscovery(t *testing.T) {
 	require.True(t, user)
 	require.Len(t, repositories, 1)
 	require.Equal(t, want, repositories[0].Repository)
+}
+
+func TestListInstallationRepositoriesResponse(t *testing.T) {
+	const missingList = "response has no repository list"
+	tests := []struct {
+		name        string
+		body        string
+		paginated   bool
+		expectedErr string
+	}{
+		{name: "empty list", body: `{"repositories":[]}`},
+		{name: "empty body", expectedErr: missingList},
+		{name: "null response", body: "null", expectedErr: missingList},
+		{name: "null entry", body: `{"repositories":[null]}`, expectedErr: "response contains a null repository"},
+		{name: "null later page", body: "null", paginated: true, expectedErr: missingList},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.Header().Set("Content-Type", "application/json")
+				if test.paginated && request.URL.Query().Get("page") == "1" {
+					writer.Header().Set("Link", `<?page=2>; rel="next", <?page=2>; rel="last"`)
+					_, _ = io.WriteString(writer, `{"repositories":[]}`)
+					return
+				}
+				_, _ = io.WriteString(writer, test.body)
+			}))
+			t.Cleanup(server.Close)
+			remote, err := New("fixture", WithBaseURL(server.URL), WithHTTPClient(server.Client()))
+			require.NoError(t, err)
+
+			repositories, err := remote.ListInstallationRepositories(t.Context())
+			require.Empty(t, repositories)
+			if test.expectedErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.expectedErr)
+		})
+	}
 }

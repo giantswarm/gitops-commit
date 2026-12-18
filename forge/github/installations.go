@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	gogithub "github.com/google/go-github/v93/github"
@@ -14,14 +13,14 @@ import (
 	"github.com/giantswarm/gitops-commit/forge"
 )
 
-// Account identifies a GitHub App installation owner.
-type Account struct {
+// InstallationAccount identifies a GitHub App installation owner.
+type InstallationAccount struct {
 	Login string
 	Type  string
 }
 
-// AuthenticatedLogin reads the login of the person whose token the remote uses.
-func (g *Remote) AuthenticatedLogin(ctx context.Context) (string, error) {
+// AuthenticatedUserLogin reads the login of the authenticated GitHub user.
+func (g *Remote) AuthenticatedUserLogin(ctx context.Context) (string, error) {
 	const op = "read authenticated GitHub user"
 	user, _, err := g.gh.Users.Get(ctx, "")
 	if err != nil {
@@ -33,9 +32,9 @@ func (g *Remote) AuthenticatedLogin(ctx context.Context) (string, error) {
 	return user.GetLogin(), nil
 }
 
-// UserInstallationAccounts lists the App installation owners visible to the
+// ListUserInstallationAccounts lists the App installation owners visible to the
 // person whose user access token the remote uses.
-func (g *Remote) UserInstallationAccounts(ctx context.Context) ([]Account, error) {
+func (g *Remote) ListUserInstallationAccounts(ctx context.Context) ([]InstallationAccount, error) {
 	const op = "list GitHub App installation accounts"
 	installations, err := listPages(ctx, func(ctx context.Context, options gogithub.ListOptions) ([]*gogithub.Installation, *gogithub.Response, error) {
 		return g.gh.Apps.ListUserInstallations(ctx, &options)
@@ -43,19 +42,19 @@ func (g *Remote) UserInstallationAccounts(ctx context.Context) ([]Account, error
 	if err != nil {
 		return nil, wrap(op, err)
 	}
-	result := make([]Account, 0, len(installations))
+	result := make([]InstallationAccount, 0, len(installations))
 	for _, installation := range installations {
 		account := installation.GetAccount()
 		if account.GetLogin() != "" {
-			result = append(result, Account{Login: account.GetLogin(), Type: account.GetType()})
+			result = append(result, InstallationAccount{Login: account.GetLogin(), Type: account.GetType()})
 		}
 	}
 	return result, nil
 }
 
-// FindInstallation finds the authenticated App's installation on an
-// organization or user account. An absent installation reports found=false.
-func (g *Remote) FindInstallation(ctx context.Context, owner string) (id int64, found bool, err error) {
+// FindInstallationID looks up an installation on an organization or user
+// account using the GitHub App's JWT. An absent installation reports found=false.
+func (g *Remote) FindInstallationID(ctx context.Context, owner string) (id int64, found bool, err error) {
 	const op = "find GitHub App installation"
 	owner = url.PathEscape(owner)
 	installation, _, err := g.gh.Apps.GetOrganizationInstallation(ctx, owner)
@@ -74,11 +73,11 @@ func (g *Remote) FindInstallation(ctx context.Context, owner string) (id int64, 
 	}
 }
 
-// InstallationToken mints an installation access token through a remote
+// CreateInstallationAccessToken mints an installation access token through a remote
 // authenticated with the App's JWT.
-func (g *Remote) InstallationToken(ctx context.Context, id int64) (token string, expiry time.Time, err error) {
-	const op = "mint GitHub App installation token"
-	record, _, err := g.gh.Apps.CreateInstallationToken(ctx, id, nil)
+func (g *Remote) CreateInstallationAccessToken(ctx context.Context, installationID int64) (token string, expiresAt time.Time, err error) {
+	const op = "create GitHub App installation access token"
+	record, _, err := g.gh.Apps.CreateInstallationToken(ctx, installationID, nil)
 	if err != nil {
 		return "", time.Time{}, wrap(op, err)
 	}
@@ -88,21 +87,24 @@ func (g *Remote) InstallationToken(ctx context.Context, id int64) (token string,
 	return record.GetToken(), record.GetExpiresAt().Time, nil
 }
 
-// InstallationRepositories lists the repositories visible to the remote's
+// ListInstallationRepositories lists the repositories visible to the remote's
 // installation access token.
-func (g *Remote) InstallationRepositories(ctx context.Context) ([]forge.RepositoryMetadata, error) {
+func (g *Remote) ListInstallationRepositories(ctx context.Context) ([]forge.RepositoryMetadata, error) {
 	const op = "list GitHub App installation repositories"
 	repositories, err := listPages(ctx, func(ctx context.Context, options gogithub.ListOptions) ([]*gogithub.Repository, *gogithub.Response, error) {
 		result, response, err := g.gh.Apps.ListRepos(ctx, &options)
 		if err != nil {
 			return nil, response, err
 		}
+		if result == nil {
+			return nil, response, errors.New("response has no repository list")
+		}
 		return result.Repositories, response, nil
 	})
 	if err != nil {
 		return nil, wrap(op, err)
 	}
-	return metadataList(repositories), nil
+	return metadataList(op, repositories)
 }
 
 // OwnerRepositories lists repositories on an organization or user account.
@@ -127,17 +129,21 @@ func (g *Remote) OwnerRepositories(ctx context.Context, owner string) (repositor
 	if err != nil {
 		return nil, userAccount, wrap(op, err)
 	}
-	return metadataList(results), userAccount, nil
+	repositories, err = metadataList(op, results)
+	return repositories, userAccount, err
 }
 
 var errIncompleteListing = errors.New("owner repository listing ended early")
 
-func metadataList(repositories []*gogithub.Repository) []forge.RepositoryMetadata {
+func metadataList(op string, repositories []*gogithub.Repository) ([]forge.RepositoryMetadata, error) {
 	result := make([]forge.RepositoryMetadata, 0, len(repositories))
 	for _, repository := range repositories {
+		if repository == nil {
+			return nil, errors.New(op + ": response contains a null repository")
+		}
 		result = append(result, repositoryMetadata(repository))
 	}
-	return result
+	return result, nil
 }
 
 func listPages[T any](ctx context.Context, fetch func(context.Context, gogithub.ListOptions) ([]T, *gogithub.Response, error)) ([]T, error) {
@@ -159,19 +165,28 @@ func listPages[T any](ctx context.Context, fetch func(context.Context, gogithub.
 		return first, nil
 	}
 
-	pages := make([][]T, response.LastPage)
-	pages[0] = first
-	group, ctx := errgroup.WithContext(ctx)
-	group.SetLimit(concurrency)
-	for i := 1; i < len(pages); i++ {
-		group.Go(func() error {
-			page, _, err := fetch(ctx, gogithub.ListOptions{PerPage: perPage, Page: i + 1})
-			pages[i] = page
-			return err
-		})
+	lastPage := response.LastPage
+	for fetched := 1; fetched < lastPage; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pages := make([][]T, min(concurrency, lastPage-fetched))
+		group, pageContext := errgroup.WithContext(ctx)
+		for index := range pages {
+			pageNumber := fetched + index + 1
+			group.Go(func() error {
+				page, _, err := fetch(pageContext, gogithub.ListOptions{PerPage: perPage, Page: pageNumber})
+				pages[index] = page
+				return err
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, err
+		}
+		for _, page := range pages {
+			first = append(first, page...)
+		}
+		fetched += len(pages)
 	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-	return slices.Concat(pages...), nil
+	return first, nil
 }
