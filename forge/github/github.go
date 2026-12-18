@@ -855,20 +855,24 @@ func (g *Remote) ReadRepository(ctx context.Context, repo forge.Repository) (for
 	record, _, err := g.gh.Repositories.Get(ctx, repo.Owner, repo.Name)
 	switch {
 	case err == nil:
-		return forge.RepositoryMetadata{
-			Repository:    forge.Repository{Owner: record.GetOwner().GetLogin(), Name: record.GetName()},
-			DefaultBranch: record.GetDefaultBranch(),
-			CloneURL:      record.GetCloneURL(),
-			PushedAt:      record.GetPushedAt().Time,
-			SizeKiB:       int64(record.GetSize()),
-			Language:      record.GetLanguage(),
-			Topics:        record.Topics,
-			Archived:      record.GetArchived(),
-			Fork:          record.GetFork(),
-		}, true, nil
+		return repositoryMetadata(record), true, nil
 	case hasStatus(err, http.StatusNotFound):
 		return forge.RepositoryMetadata{}, false, nil
 	default:
 		return forge.RepositoryMetadata{}, false, wrap(forge.OpReadRepository, err)
+	}
+}
+
+func repositoryMetadata(record *gogithub.Repository) forge.RepositoryMetadata {
+	return forge.RepositoryMetadata{
+		Repository:    forge.Repository{Owner: record.GetOwner().GetLogin(), Name: record.GetName()},
+		DefaultBranch: record.GetDefaultBranch(),
+		CloneURL:      record.GetCloneURL(),
+		PushedAt:      record.GetPushedAt().Time,
+		SizeKiB:       int64(record.GetSize()),
+		Language:      record.GetLanguage(),
+		Topics:        record.Topics,
+		Archived:      record.GetArchived(),
+		Fork:          record.GetFork(),
 	}
 }
