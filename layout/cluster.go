@@ -5,11 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path"
-	"slices"
+	"reflect"
 	"strings"
+	"time"
 
-	"gopkg.in/yaml.v3"
+	kustomizev1 "github.com/fluxcd/kustomize-controller/api/v1"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	yamlv3 "gopkg.in/yaml.v3"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/provenance"
@@ -145,12 +152,7 @@ func BuildCluster(ctx context.Context, r ClusterReader, c Cluster, write map[str
 	if err != nil {
 		return nil, err
 	}
-	old, err := b.read(c.KustomizationPath())
-	if err != nil {
-		return nil, err
-	}
-	b.put(c.KustomizationPath(), old, ks)
-	if err := b.clusterEntry(c, true); err != nil {
+	if err := b.controller(ks, false, true); err != nil {
 		return nil, err
 	}
 	return c.plan(b.done()), nil
@@ -169,18 +171,11 @@ func RemoveCluster(ctx context.Context, r ClusterReader, c Cluster) (*ClusterPla
 	if err != nil {
 		return nil, err
 	}
-	ks, err := b.read(c.KustomizationPath())
-	if err != nil {
-		return nil, err
-	}
-	if ks != nil {
-		files = append(files, c.KustomizationPath())
-	}
 	for _, p := range files {
 		b.plan.changes[p] = nil
 		b.plan.Files = append(b.plan.Files, File{Path: p, Action: Remove})
 	}
-	if err := b.clusterEntry(c, false); err != nil {
+	if err := b.controller(nil, true, true); err != nil {
 		return nil, err
 	}
 	return c.plan(b.done()), nil
@@ -190,100 +185,83 @@ func (c Cluster) plan(p *Plan) *ClusterPlan {
 	return &ClusterPlan{Plan: p, Kustomization: c.Kustomization(), Prune: c.Owner.Prune}
 }
 
-// clusterEntry lists the cluster's Kustomization file in the organization's
-// workload-clusters/kustomization.yaml (creating it when absent), or takes
-// the entry out; the file stays when its last entry goes.
-func (b *builder) clusterEntry(c Cluster, listed bool) error {
-	kpath := path.Join(c.Directory().Directory, KustomizationFile)
-	existing, err := b.kustomizationOf(c.Directory().Directory)
-	if err != nil {
-		return err
-	}
-	var old []byte
-	if existing != nil {
-		kpath, old = existing.path, existing.content
-	}
-	entries, err := Resources(old)
-	if err != nil {
-		return fmt.Errorf("%s in %s: %w", kpath, c.Repository, err)
-	}
-	entry := c.Name + ".yaml"
-	isEntry := func(r string) bool { return path.Clean(r) == entry }
-	if slices.ContainsFunc(entries, isEntry) == listed {
-		return nil
-	}
-	if listed {
-		entries = append(entries, entry)
-	} else {
-		entries = slices.DeleteFunc(entries, isEntry)
-	}
-	updated, err := WithResources(old, entries)
-	if err != nil {
-		return fmt.Errorf("%s in %s: %w", kpath, c.Repository, err)
-	}
-	b.put(kpath, old, updated)
-	return nil
-}
-
 // fluxKustomization renders the cluster's Flux Kustomization: it builds the
 // cluster's directory from the Organization's source with its service
 // account, interval, timeout and decryption configuration, prunes, and
 // substitutes nothing because postBuild would rewrite ${…} in the caller's values.
 func (c Cluster) fluxKustomization() ([]byte, error) {
-	type decryption struct {
-		Provider           string            `yaml:"provider"`
-		SecretRef          map[string]string `yaml:"secretRef,omitempty"`
-		ServiceAccountName string            `yaml:"serviceAccountName,omitempty"`
-	}
-	type sourceRef struct {
-		Kind      string `yaml:"kind"`
-		Name      string `yaml:"name"`
-		Namespace string `yaml:"namespace,omitempty"`
-	}
-	type spec struct {
-		Decryption         *decryption `yaml:"decryption,omitempty"`
-		Interval           string      `yaml:"interval,omitempty"`
-		Path               string      `yaml:"path"`
-		Prune              bool        `yaml:"prune"`
-		ServiceAccountName string      `yaml:"serviceAccountName,omitempty"`
-		SourceRef          sourceRef   `yaml:"sourceRef"`
-		Timeout            string      `yaml:"timeout,omitempty"`
-	}
-	type metadata struct {
-		Name      string `yaml:"name"`
-		Namespace string `yaml:"namespace"`
-	}
 	namespace, name, _ := strings.Cut(c.Kustomization(), "/")
-	s := spec{
-		Interval:           c.Owner.Interval,
+	source := c.Owner.SourceRef
+	spec := kustomizev1.KustomizationSpec{
 		Path:               "./" + c.Directory().Path(),
 		Prune:              true,
 		ServiceAccountName: c.Owner.ServiceAccountName,
-		SourceRef:          sourceRef{Kind: c.Owner.SourceRef.Kind, Name: c.Owner.SourceRef.Name, Namespace: c.Owner.SourceRef.Namespace},
-		Timeout:            c.Owner.Timeout,
+		SourceRef:          kustomizev1.CrossNamespaceSourceReference{Kind: source.Kind, Name: source.Name, Namespace: source.Namespace},
 	}
-	if configuration := c.Owner.Decryption; configuration != nil {
-		s.Decryption = &decryption{Provider: configuration.Provider, ServiceAccountName: configuration.ServiceAccountName}
-		if configuration.SecretRef != "" {
-			s.Decryption.SecretRef = map[string]string{"name": configuration.SecretRef}
+	if c.Owner.Interval != "" {
+		interval, err := time.ParseDuration(c.Owner.Interval)
+		if err != nil {
+			return nil, fmt.Errorf("layout: %s interval: %w", c.Kustomization(), err)
+		}
+		spec.Interval.Duration = interval
+	}
+	if c.Owner.Timeout != "" {
+		timeout, err := time.ParseDuration(c.Owner.Timeout)
+		if err != nil {
+			return nil, fmt.Errorf("layout: %s timeout: %w", c.Kustomization(), err)
+		}
+		spec.Timeout = &metav1.Duration{Duration: timeout}
+	}
+	if decryption := c.Owner.Decryption; decryption != nil {
+		spec.Decryption = &kustomizev1.Decryption{Provider: decryption.Provider, ServiceAccountName: decryption.ServiceAccountName}
+		if decryption.SecretRef != "" {
+			spec.Decryption.SecretRef = &fluxmeta.LocalObjectReference{Name: decryption.SecretRef}
 		}
 	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	err := enc.Encode(struct {
-		APIVersion string   `yaml:"apiVersion"`
-		Kind       string   `yaml:"kind"`
-		Metadata   metadata `yaml:"metadata"`
-		Spec       spec     `yaml:"spec"`
-	}{"kustomize.toolkit.fluxcd.io/v1", "Kustomization", metadata{name, namespace}, s})
+	fields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&spec)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("layout: render %s: %w", c.Kustomization(), err)
 	}
-	if err := enc.Close(); err != nil {
-		return nil, err
+	if c.Owner.Interval == "" {
+		delete(fields, "interval")
+	} else {
+		fields["interval"] = c.Owner.Interval
 	}
-	return buf.Bytes(), nil
+	if c.Owner.Timeout != "" {
+		fields["timeout"] = c.Owner.Timeout
+	}
+	return yaml.Marshal(map[string]any{
+		"apiVersion": kustomizev1.GroupVersion.String(),
+		"kind":       "Kustomization",
+		"metadata":   map[string]string{"name": name, "namespace": namespace},
+		"spec":       fields,
+	})
+}
+
+func equivalentFluxKustomizations(existing, rendered []byte) bool {
+	if len(existing) == 0 {
+		return false
+	}
+	var objects [2]map[string]any
+	for index, content := range [][]byte{existing, rendered} {
+		decoder := yamlv3.NewDecoder(bytes.NewReader(content))
+		if err := decoder.Decode(&objects[index]); err != nil {
+			return false
+		}
+		var extra any
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			return false
+		}
+		spec, _ := objects[index]["spec"].(map[string]any)
+		for _, field := range []string{"interval", "timeout"} {
+			if value, ok := spec[field].(string); ok {
+				if duration, err := time.ParseDuration(value); err == nil {
+					spec[field] = duration.String()
+				}
+			}
+		}
+	}
+	return reflect.DeepEqual(objects[0], objects[1])
 }
 
 // segment reports whether s is one path segment.
