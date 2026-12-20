@@ -15,6 +15,7 @@ import (
 	gogithub "github.com/google/go-github/v93/github"
 
 	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/internal/branchfamily"
 	"github.com/giantswarm/gitops-commit/forge/internal/remote"
 )
 
@@ -317,20 +318,14 @@ func (g *Remote) FindPullRequestsByPrefix(ctx context.Context, repo forge.Reposi
 	return out, nil
 }
 
-// historyPages bounds FindAllPullRequestsByPrefix: it reads the repository's
-// historyPages*pageSize most recently created pull requests.
 const historyPages = 3
 
-// FindAllPullRequestsByPrefix lists the repository's pull requests in every
-// state, newest first, and keeps those whose head branch starts with prefix
-// and lives in the repository itself, as FindPullRequestsByPrefix does. It
-// reads the repository's 300 most recently created pull requests
-// (historyPages of pageSize).
-func (g *Remote) FindAllPullRequestsByPrefix(ctx context.Context, repo forge.Repository, prefix string) ([]forge.PullRequestRecord, error) {
-	if prefix == "" {
-		return nil, fmt.Errorf("%s: empty prefix: %w", forge.OpFindAllByPrefix, forge.ErrInvalidRequest)
+// FindLatestPullRequestForBranchFamily searches at most the 300 most
+// recently created pull requests of the repository, in any state.
+func (g *Remote) FindLatestPullRequestForBranchFamily(ctx context.Context, repo forge.Repository, branchPrefix string) (forge.PullRequestRecord, bool, error) {
+	if !branchfamily.Valid(branchPrefix) {
+		return forge.PullRequestRecord{}, false, fmt.Errorf("%s: %w", forge.OpFindLatestPullRequest, forge.ErrInvalidRequest)
 	}
-	var out []forge.PullRequestRecord
 	opts := &gogithub.PullRequestListOptions{
 		State:       stateAll,
 		Sort:        "created",
@@ -340,21 +335,20 @@ func (g *Remote) FindAllPullRequestsByPrefix(ctx context.Context, repo forge.Rep
 	for range historyPages {
 		page, resp, err := g.gh.PullRequests.List(ctx, repo.Owner, repo.Name, opts)
 		if err != nil {
-			return nil, wrap(forge.OpFindAllByPrefix, err)
+			return forge.PullRequestRecord{}, false, wrap(forge.OpFindLatestPullRequest, err)
 		}
 		for _, pr := range page {
 			headRepo := pr.GetHead().GetRepo().GetID()
-			if headRepo != 0 && headRepo == pr.GetBase().GetRepo().GetID() && strings.HasPrefix(pr.GetHead().GetRef(), prefix) {
-				out = append(out, toPullRequestRecord(repo, pr))
+			if headRepo != 0 && headRepo == pr.GetBase().GetRepo().GetID() && branchfamily.Contains(branchPrefix, pr.GetHead().GetRef()) {
+				return toPullRequestRecord(repo, pr), true, nil
 			}
 		}
 		if resp.NextPage == 0 {
-			break
+			return forge.PullRequestRecord{}, false, nil
 		}
 		opts.Page = resp.NextPage
 	}
-	slices.SortStableFunc(out, func(a, b forge.PullRequestRecord) int { return cmp.Compare(b.Number, a.Number) })
-	return out, nil
+	return forge.PullRequestRecord{}, false, fmt.Errorf("%s: %w", forge.OpFindLatestPullRequest, forge.ErrPullRequestSearchLimit)
 }
 
 func toPullRequestRecord(repo forge.Repository, pr *gogithub.PullRequest) forge.PullRequestRecord {

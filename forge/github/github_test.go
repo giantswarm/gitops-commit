@@ -778,9 +778,9 @@ func TestGitHubFindPullRequestsByPrefixReadsEveryPageAndKeepsTheRepositorysOwn(t
 	}
 }
 
-func TestGitHubFindAllPullRequestsByPrefixReadsTheNewestPagesInEveryState(t *testing.T) {
+func TestGitHubFindLatestPullRequestForBranchFamily(t *testing.T) {
 	const (
-		prefix = "toolchain/go_"
+		prefix = "toolchain/go"
 		own    = 10 // the repository's ID
 		fork   = 20
 	)
@@ -799,13 +799,13 @@ func TestGitHubFindAllPullRequestsByPrefixReadsTheNewestPagesInEveryState(t *tes
 		return pr
 	}
 	newestFirst := []map[string]any{
-		pull(9, prefix+"z9", map[string]any{"id": own}, forge.PullRequestStateOpen),
+		pull(9, "toolchain/go-other", map[string]any{"id": own}, forge.PullRequestStateOpen),
 		pull(8, "toolchain/golang_x8", map[string]any{"id": own}, forge.PullRequestStateOpen),
-		pull(7, prefix+"y7", map[string]any{"id": fork}, forge.PullRequestStateOpen),
-		pull(6, prefix+"w6", nil, forge.PullRequestStateClosed), // its fork was deleted
-		pull(5, prefix+"v5", map[string]any{"id": own}, forge.PullRequestStateClosed),
-		pull(4, prefix+"u4", map[string]any{"id": own}, forge.PullRequestStateMerged),
-		pull(3, prefix+"t3", map[string]any{"id": own}, forge.PullRequestStateMerged), // past the pages read
+		pull(7, prefix+"_y7", map[string]any{"id": fork}, forge.PullRequestStateOpen),
+		pull(6, prefix, map[string]any{"id": own}, forge.PullRequestStateMerged),
+		pull(5, prefix+"_v5", map[string]any{"id": own}, forge.PullRequestStateClosed),
+		pull(4, prefix+"_u4", map[string]any{"id": own}, forge.PullRequestStateOpen),
+		pull(3, "toolchain/rust_t3", map[string]any{"id": own}, forge.PullRequestStateMerged),
 	}
 	const perPage = 2
 	pages := 0
@@ -826,35 +826,31 @@ func TestGitHubFindAllPullRequestsByPrefixReadsTheNewestPagesInEveryState(t *tes
 		}
 		writeJSON(t, w, newestFirst[start:end])
 	})
-	var finder forge.PrefixHistoryFinder = gh
-	got, err := finder.FindAllPullRequestsByPrefix(t.Context(), repoA, prefix)
+	var finder forge.BranchFamilyFinder = gh
+	got, found, err := finder.FindLatestPullRequestForBranchFamily(t.Context(), repoA, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := func(number int, head string, state forge.PullRequestState, merge string) forge.PullRequestRecord {
-		return forge.PullRequestRecord{
-			PullRequest:    forge.PullRequest{Repository: repoA, Number: number, Head: head, Base: mainBranch, HeadSHA: fmt.Sprintf("sha%d", number)},
-			State:          state,
-			MergeCommitSHA: merge,
-		}
+	want := forge.PullRequestRecord{
+		PullRequest:    forge.PullRequest{Repository: repoA, Number: 6, Head: prefix, Base: mainBranch, HeadSHA: "sha6"},
+		State:          forge.PullRequestStateMerged,
+		MergeCommitSHA: "merge6",
 	}
-	want := []forge.PullRequestRecord{
-		record(9, prefix+"z9", forge.PullRequestStateOpen, ""),
-		record(5, prefix+"v5", forge.PullRequestStateClosed, ""),
-		record(4, prefix+"u4", forge.PullRequestStateMerged, "merge4"),
+	if !found || got != want {
+		t.Errorf("FindLatestPullRequestForBranchFamily = %+v, %v; want %+v, true", got, found, want)
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("FindAllPullRequestsByPrefix = %+v, want %+v", got, want)
+	if pages != 2 {
+		t.Errorf("read %d pages, want to stop at the match on page 2", pages)
 	}
-	if pages != 3 {
-		t.Errorf("read %d pages, want the 3 newest", pages)
+	if _, found, err := finder.FindLatestPullRequestForBranchFamily(t.Context(), repoA, "toolchain/rust"); found || !errors.Is(err, forge.ErrPullRequestSearchLimit) {
+		t.Errorf("out of range: got found=%v, err=%v; want ErrPullRequestSearchLimit", found, err)
 	}
-	if _, err := finder.FindAllPullRequestsByPrefix(t.Context(), repoA, ""); !errors.Is(err, forge.ErrInvalidRequest) {
+	if _, _, err := finder.FindLatestPullRequestForBranchFamily(t.Context(), repoA, ""); !errors.Is(err, forge.ErrInvalidRequest) {
 		t.Errorf("empty prefix: want ErrInvalidRequest, got %v", err)
 	}
 	var auth *forge.AuthError
-	if _, err := refusing(t, http.StatusUnauthorized).FindAllPullRequestsByPrefix(t.Context(), repoA, prefix); !errors.As(err, &auth) || auth.Op != forge.OpFindAllByPrefix {
-		t.Errorf("refused token: want AuthError of %q, got %v", forge.OpFindAllByPrefix, err)
+	if _, _, err := refusing(t, http.StatusUnauthorized).FindLatestPullRequestForBranchFamily(t.Context(), repoA, prefix); !errors.As(err, &auth) || auth.Op != forge.OpFindLatestPullRequest {
+		t.Errorf("refused token: want AuthError of %q, got %v", forge.OpFindLatestPullRequest, err)
 	}
 }
 

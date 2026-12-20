@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/internal/branchfamily"
 	"github.com/giantswarm/gitops-commit/forge/internal/remote"
 )
 
@@ -455,21 +456,19 @@ func (f *Remote) FindPullRequestsByPrefix(_ context.Context, repo forge.Reposito
 	return out, nil
 }
 
-// FindAllPullRequestsByPrefix implements PrefixHistoryFinder over every pull
-// request the Remote holds, newest first. Every branch of the Remote is in
-// its repository: the Remote holds no forks.
-func (f *Remote) FindAllPullRequestsByPrefix(_ context.Context, repo forge.Repository, prefix string) ([]forge.PullRequestRecord, error) {
+// FindLatestPullRequestForBranchFamily implements BranchFamilyFinder across the
+// remote's full history.
+func (f *Remote) FindLatestPullRequestForBranchFamily(_ context.Context, repo forge.Repository, branchPrefix string) (forge.PullRequestRecord, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.Fail[forge.OpFindAllByPrefix]; err != nil {
-		return nil, err
+	if err := f.Fail[forge.OpFindLatestPullRequest]; err != nil {
+		return forge.PullRequestRecord{}, false, err
 	}
-	if prefix == "" {
-		return nil, fmt.Errorf("%s: empty prefix: %w", forge.OpFindAllByPrefix, forge.ErrInvalidRequest)
+	if !branchfamily.Valid(branchPrefix) {
+		return forge.PullRequestRecord{}, false, fmt.Errorf("%s: %w", forge.OpFindLatestPullRequest, forge.ErrInvalidRequest)
 	}
-	var out []forge.PullRequestRecord
-	for _, p := range f.prs {
-		if p.Repository != repo || !strings.HasPrefix(p.Head, prefix) {
+	for _, p := range slices.Backward(f.prs) {
+		if p.Repository != repo || !branchfamily.Contains(branchPrefix, p.Head) {
 			continue
 		}
 		record := forge.PullRequestRecord{PullRequest: p.PullRequest, State: forge.PullRequestStateOpen}
@@ -479,13 +478,12 @@ func (f *Remote) FindAllPullRequestsByPrefix(_ context.Context, repo forge.Repos
 		case p.Closed:
 			record.State = forge.PullRequestStateClosed
 		}
-		if head, ok := f.heads[key(repo, p.Head)]; ok && !p.Merged {
+		if head, ok := f.heads[key(repo, p.Head)]; ok && p.open() {
 			record.HeadSHA = head
 		}
-		out = append(out, record)
+		return record, true, nil
 	}
-	slices.SortFunc(out, func(a, b forge.PullRequestRecord) int { return cmp.Compare(b.Number, a.Number) })
-	return out, nil
+	return forge.PullRequestRecord{}, false, nil
 }
 
 // EnableAutoMerge implements Remote: the pull request is marked, nothing merges by itself.
@@ -519,6 +517,9 @@ func (f *Remote) Close(_ context.Context, pr forge.PullRequest, deleteBranch boo
 	}
 	if !p.open() {
 		return nil
+	}
+	if head, ok := f.heads[key(p.Repository, p.Head)]; ok {
+		p.HeadSHA = head
 	}
 	p.Closed = true
 	if deleteBranch {
