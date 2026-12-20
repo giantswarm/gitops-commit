@@ -59,7 +59,8 @@ type PullRequest struct {
 	Approvals []string
 	Checks    forge.CheckState
 
-	mergeBase string // head of the base when the pull request was merged
+	mergeBase   string // head of the base when the pull request was merged
+	mergeCommit string // head of the base the merge left
 }
 
 // open is what FindPullRequest and OpenPullRequest's reuse look for.
@@ -454,6 +455,39 @@ func (f *Remote) FindPullRequestsByPrefix(_ context.Context, repo forge.Reposito
 	return out, nil
 }
 
+// FindAllPullRequestsByPrefix implements PrefixHistoryFinder over every pull
+// request the Remote holds, newest first. Every branch of the Remote is in
+// its repository: the Remote holds no forks.
+func (f *Remote) FindAllPullRequestsByPrefix(_ context.Context, repo forge.Repository, prefix string) ([]forge.PullRequestRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[forge.OpFindAllByPrefix]; err != nil {
+		return nil, err
+	}
+	if prefix == "" {
+		return nil, fmt.Errorf("%s: empty prefix: %w", forge.OpFindAllByPrefix, forge.ErrInvalidRequest)
+	}
+	var out []forge.PullRequestRecord
+	for _, p := range f.prs {
+		if p.Repository != repo || !strings.HasPrefix(p.Head, prefix) {
+			continue
+		}
+		record := forge.PullRequestRecord{PullRequest: p.PullRequest, State: forge.PullRequestStateOpen}
+		switch {
+		case p.Merged:
+			record.State, record.MergeCommitSHA = forge.PullRequestStateMerged, p.mergeCommit
+		case p.Closed:
+			record.State = forge.PullRequestStateClosed
+		}
+		if head, ok := f.heads[key(repo, p.Head)]; ok && !p.Merged {
+			record.HeadSHA = head
+		}
+		out = append(out, record)
+	}
+	slices.SortFunc(out, func(a, b forge.PullRequestRecord) int { return cmp.Compare(b.Number, a.Number) })
+	return out, nil
+}
+
 // EnableAutoMerge implements Remote: the pull request is marked, nothing merges by itself.
 func (f *Remote) EnableAutoMerge(_ context.Context, pr forge.PullRequest) error {
 	f.mu.Lock()
@@ -648,6 +682,7 @@ func (f *Remote) Merge(_ context.Context, pr forge.PullRequest) error {
 	p.Merged = true
 	p.HeadSHA = pr.HeadSHA
 	p.mergeBase = f.heads[key(p.Repository, p.Base)]
+	p.mergeCommit = pr.HeadSHA
 	f.heads[key(p.Repository, p.Base)] = pr.HeadSHA
 	return nil
 }

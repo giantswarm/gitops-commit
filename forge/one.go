@@ -41,7 +41,9 @@ func (e *PullRequestConflictError) Error() string {
 
 func (e *PullRequestConflictError) Unwrap() error { return ErrPullRequestOpen }
 
-const branchSeparator = "_"
+// BranchSeparator separates a branch family's stable prefix from the suffix
+// OpenOne gives each of its branches: <branchPrefix>_<suffix>.
+const BranchSeparator = "_"
 
 // OpenOne checks for open pull requests using branchPrefix before opening one
 // on a branch with a unique suffix. branchPrefix must be stable and contain no
@@ -53,7 +55,7 @@ const branchSeparator = "_"
 // Lookup failure after creation returns the created handle with an error so
 // the caller can recover without blindly opening another pull request.
 func OpenOne(ctx context.Context, remote OneRemote, branchPrefix string, request Request, changes []Change) (PullRequest, error) {
-	if branchPrefix == "" || strings.Contains(branchPrefix, branchSeparator) || request.Title == "" || len(changes) == 0 {
+	if branchPrefix == "" || strings.Contains(branchPrefix, BranchSeparator) || request.Title == "" || len(changes) == 0 {
 		return PullRequest{}, ErrInvalidRequest
 	}
 	location := changes[0].Location
@@ -72,7 +74,7 @@ func OpenOne(ctx context.Context, remote OneRemote, branchPrefix string, request
 	if len(open) > 0 {
 		return open[0], &PullRequestConflictError{Existing: open[0]}
 	}
-	request.Branch = branchPrefix + branchSeparator + rand.Text()
+	request.Branch = branchPrefix + BranchSeparator + rand.Text()
 	created, err := Open(ctx, remote, request, changes)
 	if err != nil {
 		return PullRequest{}, err
@@ -92,7 +94,7 @@ func OpenOne(ctx context.Context, remote OneRemote, branchPrefix string, request
 }
 
 func pullRequestsForPrefix(ctx context.Context, remote OneRemote, repository Repository, branchPrefix string) ([]PullRequest, error) {
-	open, err := remote.FindPullRequestsByPrefix(ctx, repository, branchPrefix+branchSeparator)
+	open, err := remote.FindPullRequestsByPrefix(ctx, repository, branchPrefix+BranchSeparator)
 	if err != nil {
 		return nil, err
 	}

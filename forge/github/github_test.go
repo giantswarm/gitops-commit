@@ -723,8 +723,8 @@ func TestGitHubFindPullRequestsByPrefixReadsEveryPageAndKeepsTheRepositorysOwn(t
 	pull := func(number int, ref string, headRepo any, open bool) map[string]any {
 		return map[string]any{
 			numberKey: number, "test_open": open,
-			headKey: map[string]any{refKey: ref, shaKey: fmt.Sprintf("sha%d", number), "repo": headRepo},
-			baseKey: map[string]any{refKey: mainBranch, "repo": map[string]any{"id": own}},
+			headKey: map[string]any{refKey: ref, shaKey: fmt.Sprintf("sha%d", number), repoKey: headRepo},
+			baseKey: map[string]any{refKey: mainBranch, repoKey: map[string]any{"id": own}},
 		}
 	}
 	all := []map[string]any{
@@ -775,6 +775,86 @@ func TestGitHubFindPullRequestsByPrefixReadsEveryPageAndKeepsTheRepositorysOwn(t
 	}
 	if _, err := finder.FindPullRequestsByPrefix(t.Context(), repoA, ""); !errors.Is(err, forge.ErrInvalidRequest) {
 		t.Errorf("empty prefix: want ErrInvalidRequest, got %v", err)
+	}
+}
+
+func TestGitHubFindAllPullRequestsByPrefixReadsTheNewestPagesInEveryState(t *testing.T) {
+	const (
+		prefix = "toolchain/go_"
+		own    = 10 // the repository's ID
+		fork   = 20
+	)
+	pull := func(number int, ref string, headRepo any, state forge.PullRequestState) map[string]any {
+		pr := map[string]any{
+			numberKey: number, stateKey: string(forge.PullRequestStateOpen), "merge_commit_sha": fmt.Sprintf("test-merge%d", number),
+			headKey: map[string]any{refKey: ref, shaKey: fmt.Sprintf("sha%d", number), repoKey: headRepo},
+			baseKey: map[string]any{refKey: mainBranch, repoKey: map[string]any{"id": own}},
+		}
+		switch state {
+		case forge.PullRequestStateMerged:
+			pr[stateKey], pr["merged_at"], pr["merge_commit_sha"] = string(forge.PullRequestStateClosed), "2026-12-01T00:00:00Z", fmt.Sprintf("merge%d", number)
+		case forge.PullRequestStateClosed:
+			pr[stateKey] = string(forge.PullRequestStateClosed)
+		}
+		return pr
+	}
+	newestFirst := []map[string]any{
+		pull(9, prefix+"z9", map[string]any{"id": own}, forge.PullRequestStateOpen),
+		pull(8, "toolchain/golang_x8", map[string]any{"id": own}, forge.PullRequestStateOpen),
+		pull(7, prefix+"y7", map[string]any{"id": fork}, forge.PullRequestStateOpen),
+		pull(6, prefix+"w6", nil, forge.PullRequestStateClosed), // its fork was deleted
+		pull(5, prefix+"v5", map[string]any{"id": own}, forge.PullRequestStateClosed),
+		pull(4, prefix+"u4", map[string]any{"id": own}, forge.PullRequestStateMerged),
+		pull(3, prefix+"t3", map[string]any{"id": own}, forge.PullRequestStateMerged), // past the pages read
+	}
+	const perPage = 2
+	pages := 0
+	mux, gh := server(t)
+	mux.HandleFunc("GET /api/v3/repos/acme/management-clusters/pulls", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get(stateKey) != stateAll || q.Get("sort") != "created" || q.Get("direction") != "desc" {
+			t.Errorf("listed %q %q %q, want every state, newest first", q.Get(stateKey), q.Get("sort"), q.Get("direction"))
+		}
+		pages++
+		page := 1
+		if p := q.Get("page"); p != "" {
+			page, _ = strconv.Atoi(p)
+		}
+		start, end := (page-1)*perPage, min(page*perPage, len(newestFirst))
+		if end < len(newestFirst) {
+			w.Header().Set("Link", fmt.Sprintf(`<%s?state=all&sort=created&direction=desc&page=%d>; rel="next"`, r.URL.Path, page+1))
+		}
+		writeJSON(t, w, newestFirst[start:end])
+	})
+	var finder forge.PrefixHistoryFinder = gh
+	got, err := finder.FindAllPullRequestsByPrefix(t.Context(), repoA, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(number int, head string, state forge.PullRequestState, merge string) forge.PullRequestRecord {
+		return forge.PullRequestRecord{
+			PullRequest:    forge.PullRequest{Repository: repoA, Number: number, Head: head, Base: mainBranch, HeadSHA: fmt.Sprintf("sha%d", number)},
+			State:          state,
+			MergeCommitSHA: merge,
+		}
+	}
+	want := []forge.PullRequestRecord{
+		record(9, prefix+"z9", forge.PullRequestStateOpen, ""),
+		record(5, prefix+"v5", forge.PullRequestStateClosed, ""),
+		record(4, prefix+"u4", forge.PullRequestStateMerged, "merge4"),
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("FindAllPullRequestsByPrefix = %+v, want %+v", got, want)
+	}
+	if pages != 3 {
+		t.Errorf("read %d pages, want the 3 newest", pages)
+	}
+	if _, err := finder.FindAllPullRequestsByPrefix(t.Context(), repoA, ""); !errors.Is(err, forge.ErrInvalidRequest) {
+		t.Errorf("empty prefix: want ErrInvalidRequest, got %v", err)
+	}
+	var auth *forge.AuthError
+	if _, err := refusing(t, http.StatusUnauthorized).FindAllPullRequestsByPrefix(t.Context(), repoA, prefix); !errors.As(err, &auth) || auth.Op != forge.OpFindAllByPrefix {
+		t.Errorf("refused token: want AuthError of %q, got %v", forge.OpFindAllByPrefix, err)
 	}
 }
 

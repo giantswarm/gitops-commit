@@ -281,6 +281,51 @@ func TestRevertRefusesAMergeThatChangedNothing(t *testing.T) {
 	}
 }
 
+func TestFindAllPullRequestsByPrefixFindsTheFamilyInEveryState(t *testing.T) {
+	f, _, _ := fixture(t)
+	ctx := t.Context()
+	var finder forge.PrefixHistoryFinder = f
+	const prefix = "toolchain/go" + forge.BranchSeparator
+
+	if got, err := finder.FindAllPullRequestsByPrefix(ctx, repoA, prefix); err != nil || len(got) != 0 {
+		t.Fatalf("no pull request: got %+v err=%v", got, err)
+	}
+	merged := opened(t, f, prefix+"a1", map[string][]byte{oneFile: []byte("one")})
+	if err := f.Merge(ctx, merged); err != nil {
+		t.Fatal(err)
+	}
+	closed := opened(t, f, prefix+"b2", map[string][]byte{oneFile: []byte("two")})
+	if err := f.Close(ctx, closed, false); err != nil {
+		t.Fatal(err)
+	}
+	open := opened(t, f, prefix+"c3", map[string][]byte{oneFile: []byte("three")})
+	opened(t, f, "toolchain/golang"+forge.BranchSeparator+"d4", map[string][]byte{oneFile: []byte("other family")})
+
+	got, err := finder.FindAllPullRequestsByPrefix(ctx, repoA, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []forge.PullRequestRecord{
+		{PullRequest: open, State: forge.PullRequestStateOpen},
+		{PullRequest: closed, State: forge.PullRequestStateClosed},
+		{PullRequest: merged, State: forge.PullRequestStateMerged, MergeCommitSHA: merged.HeadSHA},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("FindAllPullRequestsByPrefix = %+v, want newest first %+v", got, want)
+	}
+	if got, err := finder.FindAllPullRequestsByPrefix(ctx, repoB, prefix); err != nil || len(got) != 0 {
+		t.Errorf("another repository: got %+v err=%v", got, err)
+	}
+	if _, err := finder.FindAllPullRequestsByPrefix(ctx, repoA, ""); !errors.Is(err, forge.ErrInvalidRequest) {
+		t.Errorf("empty prefix: want ErrInvalidRequest, got %v", err)
+	}
+	refused := errors.New("refused")
+	f.Fail[forge.OpFindAllByPrefix] = refused
+	if _, err := finder.FindAllPullRequestsByPrefix(ctx, repoA, prefix); !errors.Is(err, refused) {
+		t.Errorf("failing remote: want %v, got %v", refused, err)
+	}
+}
+
 func TestFindPullRequestsByPrefixFindsEveryOpenOneOfTheFamily(t *testing.T) {
 	f, _, _ := fixture(t)
 	ctx := t.Context()

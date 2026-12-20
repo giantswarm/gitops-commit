@@ -286,6 +286,45 @@ type PrefixFinder interface {
 	FindPullRequestsByPrefix(ctx context.Context, repo Repository, prefix string) ([]PullRequest, error)
 }
 
+// PullRequestState is where a pull request stands: open, closed without a
+// merge, or merged (GitHub's state and merged; GitLab's opened, closed and
+// merged).
+type PullRequestState string
+
+const (
+	PullRequestStateOpen   PullRequestState = "open"
+	PullRequestStateClosed PullRequestState = "closed"
+	PullRequestStateMerged PullRequestState = "merged"
+)
+
+// PullRequestRecord is a pull request of any state: its handle, where it
+// stands and, merged, the commit its merge put on the base. HeadSHA is the
+// head the pull request had last.
+type PullRequestRecord struct {
+	PullRequest
+	State PullRequestState
+	// MergeCommitSHA is the commit the merge put on the base; empty unless
+	// State is PullRequestStateMerged.
+	MergeCommitSHA string
+}
+
+// PrefixHistoryFinder finds the pull requests of a family of branches in
+// every state: what a caller reads to report on the family's latest write,
+// merged or closed included. github.Remote and forgetest.Remote implement it.
+type PrefixHistoryFinder interface {
+	// FindAllPullRequestsByPrefix returns the pull requests of repo, open,
+	// closed and merged, whose head branch is in repo itself (never a fork's
+	// branch of that name) and starts with prefix, newest first; none when
+	// there is no such pull request. An empty prefix is ErrInvalidRequest.
+	//
+	// It reads only the repository's most recently created pull requests,
+	// a bound each Remote documents, so a family's older pull requests may
+	// be left out. As for FindPullRequestsByPrefix, end prefix with a
+	// separator the family's own name cannot carry, such as BranchSeparator
+	// after OpenOne's branchPrefix.
+	FindAllPullRequestsByPrefix(ctx context.Context, repo Repository, prefix string) ([]PullRequestRecord, error)
+}
+
 // Operation names of the remote calls, carried by AuthError and by forgetest.Remote.Fail.
 const (
 	OpCreateBranch    = "create branch"
@@ -296,6 +335,7 @@ const (
 	OpApprove         = "approve pull request"
 	OpFindPullRequest = "find pull request"
 	OpFindByPrefix    = "find pull requests by prefix"
+	OpFindAllByPrefix = "find all pull requests by prefix"
 	OpEnableAutoMerge = "enable auto-merge"
 	OpClose           = "close pull request"
 	OpRevert          = "revert pull request"
