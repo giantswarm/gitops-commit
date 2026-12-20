@@ -286,24 +286,60 @@ type PrefixFinder interface {
 	FindPullRequestsByPrefix(ctx context.Context, repo Repository, prefix string) ([]PullRequest, error)
 }
 
+// PullRequestState is where a pull request stands: open, closed without a
+// merge, or merged (GitHub's state and merged; GitLab's opened, closed and
+// merged).
+type PullRequestState string
+
+const (
+	PullRequestStateOpen   PullRequestState = "open"
+	PullRequestStateClosed PullRequestState = "closed"
+	PullRequestStateMerged PullRequestState = "merged"
+)
+
+// PullRequestRecord is a pull request of any state: its handle, where it
+// stands and, merged, the commit its merge put on the base. HeadSHA is the
+// head the pull request had last.
+type PullRequestRecord struct {
+	PullRequest
+	State PullRequestState
+	// MergeCommitSHA is the commit the merge put on the base; empty unless
+	// State is PullRequestStateMerged.
+	MergeCommitSHA string
+}
+
+// ErrPullRequestSearchLimit means a bounded search found no match before
+// reaching its limit, with more pull requests left to inspect.
+var ErrPullRequestSearchLimit = errors.New("pull request search limit reached")
+
+// BranchFamilyFinder finds a family's latest pull request in any state.
+type BranchFamilyFinder interface {
+	// FindLatestPullRequestForBranchFamily matches branchPrefix itself and
+	// the heads OpenOne creates for it, in the same repository. It returns
+	// false if the search completes without a match and ErrPullRequestSearchLimit
+	// if the remote stops early. Invalid OpenOne prefixes return ErrInvalidRequest.
+	FindLatestPullRequestForBranchFamily(ctx context.Context, repo Repository, branchPrefix string) (PullRequestRecord, bool, error)
+}
+
 // Operation names of the remote calls, carried by AuthError and by forgetest.Remote.Fail.
 const (
-	OpCreateBranch    = "create branch"
-	OpCommit          = "commit"
-	OpOpenPullRequest = "open pull request"
-	OpStatus          = "pull request status"
-	OpMerge           = "merge"
-	OpApprove         = "approve pull request"
-	OpFindPullRequest = "find pull request"
-	OpFindByPrefix    = "find pull requests by prefix"
-	OpEnableAutoMerge = "enable auto-merge"
-	OpClose           = "close pull request"
-	OpRevert          = "revert pull request"
-	OpReadFile        = "read file"
-	OpListFiles       = "list files"
-	OpHead            = "read branch head"
-	OpMergedFiles     = "list merged files"
-	OpReadRepository  = "read repository"
+	OpCreateBranch          = "create branch"
+	OpCommit                = "commit"
+	OpOpenPullRequest       = "open pull request"
+	OpStatus                = "pull request status"
+	OpMerge                 = "merge"
+	OpApprove               = "approve pull request"
+	OpFindPullRequest       = "find pull request"
+	OpFindByPrefix          = "find pull requests by prefix"
+	OpFindLatestPullRequest = "find latest pull request for branch family"
+	OpEnableAutoMerge       = "enable auto-merge"
+	OpClose                 = "close pull request"
+	OpRevert                = "revert pull request"
+	OpReadFile              = "read file"
+	OpListFiles             = "list files"
+	OpHead                  = "read branch head"
+	OpMergedFiles           = "list merged files"
+	OpReadRepository        = "read repository"
 )
 
 var (

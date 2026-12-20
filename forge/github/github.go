@@ -15,6 +15,7 @@ import (
 	gogithub "github.com/google/go-github/v93/github"
 
 	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/internal/branchfamily"
 	"github.com/giantswarm/gitops-commit/forge/internal/remote"
 )
 
@@ -24,6 +25,8 @@ const (
 	blobMode       = "100644"
 	blobType       = "blob"
 	pageSize       = 100
+	// stateAll lists pull requests of every state, open and closed.
+	stateAll = "all"
 )
 
 // Remote is the Remote for github.com (or a GitHub Enterprise Server) acting
@@ -313,6 +316,50 @@ func (g *Remote) FindPullRequestsByPrefix(ctx context.Context, repo forge.Reposi
 	}
 	slices.SortFunc(out, func(a, b forge.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	return out, nil
+}
+
+const historyPages = 3
+
+// FindLatestPullRequestForBranchFamily searches at most the 300 most
+// recently created pull requests of the repository, in any state.
+func (g *Remote) FindLatestPullRequestForBranchFamily(ctx context.Context, repo forge.Repository, branchPrefix string) (forge.PullRequestRecord, bool, error) {
+	if !branchfamily.Valid(branchPrefix) {
+		return forge.PullRequestRecord{}, false, fmt.Errorf("%s: %w", forge.OpFindLatestPullRequest, forge.ErrInvalidRequest)
+	}
+	opts := &gogithub.PullRequestListOptions{
+		State:       stateAll,
+		Sort:        "created",
+		Direction:   "desc",
+		ListOptions: gogithub.ListOptions{PerPage: pageSize},
+	}
+	for range historyPages {
+		page, resp, err := g.gh.PullRequests.List(ctx, repo.Owner, repo.Name, opts)
+		if err != nil {
+			return forge.PullRequestRecord{}, false, wrap(forge.OpFindLatestPullRequest, err)
+		}
+		for _, pr := range page {
+			headRepo := pr.GetHead().GetRepo().GetID()
+			if headRepo != 0 && headRepo == pr.GetBase().GetRepo().GetID() && branchfamily.Contains(branchPrefix, pr.GetHead().GetRef()) {
+				return toPullRequestRecord(repo, pr), true, nil
+			}
+		}
+		if resp.NextPage == 0 {
+			return forge.PullRequestRecord{}, false, nil
+		}
+		opts.Page = resp.NextPage
+	}
+	return forge.PullRequestRecord{}, false, fmt.Errorf("%s: %w", forge.OpFindLatestPullRequest, forge.ErrPullRequestSearchLimit)
+}
+
+func toPullRequestRecord(repo forge.Repository, pr *gogithub.PullRequest) forge.PullRequestRecord {
+	record := forge.PullRequestRecord{PullRequest: toPullRequest(repo, pr), State: forge.PullRequestStateOpen}
+	switch {
+	case pr.GetMerged() || pr.MergedAt != nil:
+		record.State, record.MergeCommitSHA = forge.PullRequestStateMerged, pr.GetMergeCommitSHA()
+	case pr.GetState() == "closed":
+		record.State = forge.PullRequestStateClosed
+	}
+	return record
 }
 
 // Status reads the pull request, its reviews, and the statuses and check runs

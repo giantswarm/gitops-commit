@@ -281,6 +281,47 @@ func TestRevertRefusesAMergeThatChangedNothing(t *testing.T) {
 	}
 }
 
+func TestFindLatestPullRequestForBranchFamily(t *testing.T) {
+	f, _, _ := fixture(t)
+	ctx := t.Context()
+	var finder forge.BranchFamilyFinder = f
+	const prefix = "toolchain/go"
+
+	_, found, err := finder.FindLatestPullRequestForBranchFamily(ctx, repoA, prefix)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	merged := opened(t, f, prefix, map[string][]byte{oneFile: []byte("one")})
+	require.NoError(t, f.Merge(ctx, merged))
+	opened(t, f, "toolchain/golang_d4", map[string][]byte{oneFile: []byte("other family")})
+	got, found, err := finder.FindLatestPullRequestForBranchFamily(ctx, repoA, prefix)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, forge.PullRequestRecord{PullRequest: merged, State: forge.PullRequestStateMerged, MergeCommitSHA: merged.HeadSHA}, got)
+
+	latest := opened(t, f, prefix+"_b2", map[string][]byte{oneFile: []byte("two")})
+	got, found, err = finder.FindLatestPullRequestForBranchFamily(ctx, repoA, prefix)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, forge.PullRequestRecord{PullRequest: latest, State: forge.PullRequestStateOpen}, got)
+	require.NoError(t, f.Close(ctx, latest, false))
+	require.NoError(t, f.Commit(ctx, repoA, latest.Head, "move branch after close", map[string][]byte{oneFile: []byte("three")}))
+	got, found, err = finder.FindLatestPullRequestForBranchFamily(ctx, repoA, prefix)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, forge.PullRequestRecord{PullRequest: latest, State: forge.PullRequestStateClosed}, got)
+
+	_, found, err = finder.FindLatestPullRequestForBranchFamily(ctx, repoB, prefix)
+	require.NoError(t, err)
+	require.False(t, found)
+	_, _, err = finder.FindLatestPullRequestForBranchFamily(ctx, repoA, "")
+	require.ErrorIs(t, err, forge.ErrInvalidRequest)
+	refused := errors.New("refused")
+	f.Fail[forge.OpFindLatestPullRequest] = refused
+	_, _, err = finder.FindLatestPullRequestForBranchFamily(ctx, repoA, prefix)
+	require.ErrorIs(t, err, refused)
+}
+
 func TestFindPullRequestsByPrefixFindsEveryOpenOneOfTheFamily(t *testing.T) {
 	f, _, _ := fixture(t)
 	ctx := t.Context()
