@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/internal/branchfamily"
 	"github.com/giantswarm/gitops-commit/forge/internal/remote"
 )
 
@@ -59,7 +60,8 @@ type PullRequest struct {
 	Approvals []string
 	Checks    forge.CheckState
 
-	mergeBase string // head of the base when the pull request was merged
+	mergeBase   string // head of the base when the pull request was merged
+	mergeCommit string // head of the base the merge left
 }
 
 // open is what FindPullRequest and OpenPullRequest's reuse look for.
@@ -454,6 +456,36 @@ func (f *Remote) FindPullRequestsByPrefix(_ context.Context, repo forge.Reposito
 	return out, nil
 }
 
+// FindLatestPullRequestForBranchFamily implements BranchFamilyFinder across the
+// remote's full history.
+func (f *Remote) FindLatestPullRequestForBranchFamily(_ context.Context, repo forge.Repository, branchPrefix string) (forge.PullRequestRecord, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[forge.OpFindLatestPullRequest]; err != nil {
+		return forge.PullRequestRecord{}, false, err
+	}
+	if !branchfamily.Valid(branchPrefix) {
+		return forge.PullRequestRecord{}, false, fmt.Errorf("%s: %w", forge.OpFindLatestPullRequest, forge.ErrInvalidRequest)
+	}
+	for _, p := range slices.Backward(f.prs) {
+		if p.Repository != repo || !branchfamily.Contains(branchPrefix, p.Head) {
+			continue
+		}
+		record := forge.PullRequestRecord{PullRequest: p.PullRequest, State: forge.PullRequestStateOpen}
+		switch {
+		case p.Merged:
+			record.State, record.MergeCommitSHA = forge.PullRequestStateMerged, p.mergeCommit
+		case p.Closed:
+			record.State = forge.PullRequestStateClosed
+		}
+		if head, ok := f.heads[key(repo, p.Head)]; ok && p.open() {
+			record.HeadSHA = head
+		}
+		return record, true, nil
+	}
+	return forge.PullRequestRecord{}, false, nil
+}
+
 // EnableAutoMerge implements Remote: the pull request is marked, nothing merges by itself.
 func (f *Remote) EnableAutoMerge(_ context.Context, pr forge.PullRequest) error {
 	f.mu.Lock()
@@ -485,6 +517,9 @@ func (f *Remote) Close(_ context.Context, pr forge.PullRequest, deleteBranch boo
 	}
 	if !p.open() {
 		return nil
+	}
+	if head, ok := f.heads[key(p.Repository, p.Head)]; ok {
+		p.HeadSHA = head
 	}
 	p.Closed = true
 	if deleteBranch {
@@ -648,6 +683,7 @@ func (f *Remote) Merge(_ context.Context, pr forge.PullRequest) error {
 	p.Merged = true
 	p.HeadSHA = pr.HeadSHA
 	p.mergeBase = f.heads[key(p.Repository, p.Base)]
+	p.mergeCommit = pr.HeadSHA
 	f.heads[key(p.Repository, p.Base)] = pr.HeadSHA
 	return nil
 }

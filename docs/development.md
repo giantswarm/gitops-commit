@@ -223,6 +223,8 @@ The `Remote` interface also supports the caller's pull request workflow:
 
 `FindPullRequestsByPrefix`, available through the `PrefixFinder` interface on the GitHub and test remotes, finds every open pull request whose head branch starts with a prefix, sorted by number. A caller uses it when each write gets its own branch, a stable prefix and a suffix of its own, and a second write must wait while a pull request of the same family is open. It finds only branches in the repository itself, never a fork's branch of that name, and on GitHub it reads every page of the open pull requests. An empty prefix returns `ErrInvalidRequest`. A prefix matches every branch that starts with it, so end it with a separator that the family name cannot contain: `org-a-` must not also find the branches of `org-a-prod-`. The result is not a snapshot: when there is more than one page of open pull requests, a pull request that closes during the read can hide another one.
 
+`FindLatestPullRequestForBranchFamily` is available through `BranchFamilyFinder` on GitHub and the test remote. Pass the same prefix as to `OpenOne`. It matches the exact head and the suffixed family in the same repository, in any pull request state. GitHub searches the 300 newest pull requests and returns `ErrPullRequestSearchLimit` if there is more history and no match. A merged `PullRequestRecord` carries GitHub's `merge_commit_sha`, which is the merge commit, the squash commit, or the updated base tip after a rebase.
+
 `forgetest.NewRemote()`, in `forge/forgetest`, is an in-process remote for this module's tests and its callers' tests. It implements every remote operation.
 
 `AuthError` reports an HTTP status without naming a specific host.

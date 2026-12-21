@@ -7,7 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
+
+	"github.com/giantswarm/gitops-commit/forge/internal/branchfamily"
 )
 
 // RepositoryAccess checks whether the remote's identity can read a repository.
@@ -41,8 +42,6 @@ func (e *PullRequestConflictError) Error() string {
 
 func (e *PullRequestConflictError) Unwrap() error { return ErrPullRequestOpen }
 
-const branchSeparator = "_"
-
 // OpenOne checks for open pull requests using branchPrefix before opening one
 // on a branch with a unique suffix. branchPrefix must be stable and contain no
 // underscores; request.Branch is ignored. Rendered files are never joined into
@@ -53,7 +52,7 @@ const branchSeparator = "_"
 // Lookup failure after creation returns the created handle with an error so
 // the caller can recover without blindly opening another pull request.
 func OpenOne(ctx context.Context, remote OneRemote, branchPrefix string, request Request, changes []Change) (PullRequest, error) {
-	if branchPrefix == "" || strings.Contains(branchPrefix, branchSeparator) || request.Title == "" || len(changes) == 0 {
+	if !branchfamily.Valid(branchPrefix) || request.Title == "" || len(changes) == 0 {
 		return PullRequest{}, ErrInvalidRequest
 	}
 	location := changes[0].Location
@@ -72,7 +71,7 @@ func OpenOne(ctx context.Context, remote OneRemote, branchPrefix string, request
 	if len(open) > 0 {
 		return open[0], &PullRequestConflictError{Existing: open[0]}
 	}
-	request.Branch = branchPrefix + branchSeparator + rand.Text()
+	request.Branch = branchfamily.Prefix(branchPrefix) + rand.Text()
 	created, err := Open(ctx, remote, request, changes)
 	if err != nil {
 		return PullRequest{}, err
@@ -92,7 +91,7 @@ func OpenOne(ctx context.Context, remote OneRemote, branchPrefix string, request
 }
 
 func pullRequestsForPrefix(ctx context.Context, remote OneRemote, repository Repository, branchPrefix string) ([]PullRequest, error) {
-	open, err := remote.FindPullRequestsByPrefix(ctx, repository, branchPrefix+branchSeparator)
+	open, err := remote.FindPullRequestsByPrefix(ctx, repository, branchfamily.Prefix(branchPrefix))
 	if err != nil {
 		return nil, err
 	}
