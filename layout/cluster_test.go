@@ -6,6 +6,7 @@ import (
 	"maps"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -144,13 +145,10 @@ func TestBuildCluster(t *testing.T) {
 			// A re-run against the merged files changes nothing.
 			merged := maps.Clone(base)
 			maps.Copy(merged, files)
+			merged[clusterKust] = append([]byte("# retain this comment\n"), bytes.Replace(files[clusterKust], []byte("interval: 1m"), []byte("interval: 60s"), 1)...)
 			again, err := BuildCluster(t.Context(), seed(t, merged), cluster(t, true), clusterWrite())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if again.Changed() {
-				t.Errorf("re-run changed %v", actions(again.Plan))
-			}
+			require.NoError(t, err)
+			require.False(t, again.Changed(), "re-run changed %v", actions(again.Plan))
 		})
 	}
 }

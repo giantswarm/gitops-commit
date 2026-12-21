@@ -162,8 +162,8 @@ func TestResolveErrorLeavesOutURLCredential(t *testing.T) {
 
 func TestAddDecodedObjects(t *testing.T) {
 	objects := []string{
-		`{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","metadata":{"name":"flux","namespace":"flux-system"},"spec":{"path":"./management-clusters/mc1","sourceRef":{"kind":"GitRepository","name":"management-clusters"},"serviceAccountName":"automation","interval":"1m","timeout":"2m","prune":true,"decryption":{"provider":"sops","secretRef":{"name":"sops-keys"}}}}`,
-		`{"apiVersion":"source.toolkit.fluxcd.io/v1","kind":"GitRepository","metadata":{"name":"management-clusters","namespace":"flux-system"},"spec":{"url":"https://github.com/example-org/example-management-clusters","ref":{"branch":"main"}}}`,
+		`{"apiVersion":"kustomize.toolkit.fluxcd.io/v1","kind":"Kustomization","metadata":{"name":"flux","namespace":"flux-system"},"spec":{"path":"./management-clusters/mc1","sourceRef":{"kind":"GitRepository","name":"management-clusters","namespace":"sources"},"serviceAccountName":"automation","interval":"1m","timeout":"2m","prune":true,"decryption":{"provider":"sops","secretRef":{"name":"sops-keys"},"serviceAccountName":"decryptor"}}}`,
+		`{"apiVersion":"source.toolkit.fluxcd.io/v1beta2","kind":"GitRepository","metadata":{"name":"management-clusters","namespace":"sources"},"spec":{"url":"https://github.com/example-org/example-management-clusters","ref":{"branch":"main"}}}`,
 	}
 	var flux Objects
 	for _, raw := range objects {
@@ -184,7 +184,7 @@ func TestAddDecodedObjects(t *testing.T) {
 	}
 	ks, ok := flux.FindKustomization(testNamespace, "flux")
 	if !ok || ks.ServiceAccountName != "automation" || ks.Interval != "1m" || ks.Timeout != "2m" || !ks.Prune ||
-		ks.Decryption == nil || *ks.Decryption != (Decryption{Provider: "sops", SecretRef: "sops-keys"}) {
+		ks.Decryption == nil || *ks.Decryption != (Decryption{Provider: "sops", SecretRef: "sops-keys", ServiceAccountName: "decryptor"}) {
 		t.Fatalf("FindKustomization = %+v, %v", ks, ok)
 	}
 	if _, ok := flux.FindKustomization(testNamespace, "missing"); ok {
