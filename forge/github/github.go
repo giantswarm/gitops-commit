@@ -45,9 +45,34 @@ func WithBaseURL(baseURL string) Option {
 	return gogithub.WithEnterpriseURLs(baseURL, baseURL)
 }
 
-// WithHTTPClient sets the HTTP client the requests go through.
+// WithHTTPClient sends the requests through c's transport, under c's timeout.
+// c's CheckRedirect and Jar are not used.
 func WithHTTPClient(c *http.Client) Option {
-	return gogithub.WithHTTPClient(c)
+	if c == nil {
+		return gogithub.WithTransport(nil) // New reports the missing transport.
+	}
+	transport := c.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	opts := []Option{gogithub.WithTransport(transport)}
+	if c.Timeout > 0 {
+		opts = append(opts, gogithub.WithTimeout(c.Timeout))
+	}
+	return chain(opts...)
+}
+
+// chain applies opts as one option. go-github does not export the type the
+// options work on, so it is a type parameter.
+func chain[T any, F ~func(T) error](opts ...F) F {
+	return func(target T) error {
+		for _, opt := range opts {
+			if err := opt(target); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // New builds the Remote from the caller's token. The token is the
@@ -72,7 +97,7 @@ func NewWithClient(hc *http.Client, opts ...Option) (*Remote, error) {
 	if hc == nil {
 		return nil, &forge.AuthError{Op: "new client", Status: http.StatusUnauthorized}
 	}
-	opts = append([]Option{gogithub.WithHTTPClient(hc)}, opts...)
+	opts = append([]Option{WithHTTPClient(hc)}, opts...)
 	gh, err := gogithub.NewClient(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("github client: %w", err)
@@ -846,7 +871,7 @@ func hasStatus(err error, code int) bool {
 // pinned to pr.HeadSHA when the caller names it. GitHub applies its own
 // rules to the call: the author of a pull request cannot approve it.
 func (g *Remote) Approve(ctx context.Context, pr forge.PullRequest, body string) error {
-	review := &gogithub.PullRequestReviewRequest{Event: new("APPROVE"), Body: new(body)}
+	review := gogithub.PullRequestReviewRequest{Event: new("APPROVE"), Body: new(body)}
 	if pr.HeadSHA != "" {
 		review.CommitID = new(pr.HeadSHA)
 	}

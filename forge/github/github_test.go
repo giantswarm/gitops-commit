@@ -999,3 +999,16 @@ func TestGitHubCreateBranchCutsAtACommitSHA(t *testing.T) {
 	require.Equal(t, commit, merge[headKey])
 	require.Equal(t, "Merge commit '"+commit+"' into feature", merge["commit_message"])
 }
+
+func TestWithHTTPClient(t *testing.T) {
+	if _, err := New("fixture", WithHTTPClient(nil)); err == nil {
+		t.Error("New accepted a nil HTTP client")
+	}
+	remote, err := New("fixture", WithHTTPClient(&http.Client{Timeout: time.Second}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := remote.gh.Client().Timeout; got != time.Second {
+		t.Errorf("timeout = %s, want %s", got, time.Second)
+	}
+}
