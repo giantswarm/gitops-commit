@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"time"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -77,7 +77,7 @@ func (g *Remote) FindInstallationID(ctx context.Context, owner string) (id int64
 // authenticated with the App's JWT.
 func (g *Remote) CreateInstallationAccessToken(ctx context.Context, installationID int64) (token string, expiresAt time.Time, err error) {
 	const op = "create GitHub App installation access token"
-	record, _, err := g.gh.Apps.CreateInstallationToken(ctx, installationID, nil)
+	record, _, err := g.gh.Apps.CreateInstallationToken(ctx, installationID, gogithub.CreateInstallationTokenRequest{})
 	if err != nil {
 		return "", time.Time{}, wrap(op, err)
 	}
