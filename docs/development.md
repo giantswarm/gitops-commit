@@ -198,6 +198,10 @@ the caller. The group listing exposes subgroup and shared-project filters.
 endpoint and caller HTTP client. Use `ReadCommit` for the default branch's
 commit date. `Project.LastActivityAt` describes activity on the project.
 
+`ListBlobs` returns the paths and blob IDs of the files below a directory at a full commit SHA. GitLab serves a tree 100 entries at a time, so pass a limit when the repository is not yours to choose: `Tree.Truncated` reports that entries are left. `StatFile` reads a file's size and blob ID without its content. In both, `forge.ErrFileNotFound` is a commit, directory or file that does not exist.
+
+A 401 or 403 is a `forge.AuthError`; any other unexpected answer is a `gitlab.StatusError` with the HTTP status, such as 429 when GitLab limits the rate.
+
 `ReadCommit` retrieves the SHA and commit date for a ref by full project path or numeric GitLab project ID. Use `NewWithAPI` when the API has its own address or base path. Web links still use the configured web URL.
 
 #### Open a pull request

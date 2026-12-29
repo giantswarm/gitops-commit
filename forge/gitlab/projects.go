@@ -155,8 +155,8 @@ func (g *Reader) listProjects(ctx context.Context, operation, ownerKind, owner s
 }
 
 func isNotFound(err error) bool {
-	var status *statusError
-	return errors.As(err, &status) && status.code == http.StatusNotFound
+	var status *StatusError
+	return errors.As(err, &status) && status.Status == http.StatusNotFound
 }
 
 func readPages[T any](ctx context.Context, g *Reader, operation string, endpoint *url.URL, query url.Values, allowMissing bool) ([]T, bool, error) {
