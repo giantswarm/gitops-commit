@@ -105,11 +105,9 @@ func (g *Reader) ReadFile(ctx context.Context, repo forge.Repository, ref, path 
 	if !validPath(path) || !validPath(ref) {
 		return nil, fmt.Errorf("%s: %w: invalid ref or file path", operation, forge.ErrInvalidRequest)
 	}
-	endpoint := g.endpoint(repo, "files", url.PathEscape(path), "raw")
-	endpoint.RawQuery = url.Values{"ref": {ref}}.Encode()
-	response, err := g.get(ctx, operation, endpoint)
-	var status *statusError
-	if errors.As(err, &status) && status.code == http.StatusNotFound {
+	endpoint := g.fileEndpoint(repo, ref, path, "raw")
+	response, err := g.do(ctx, operation, http.MethodGet, endpoint)
+	if isNotFound(err) {
 		return nil, fmt.Errorf("%s: %w", operation, forge.ErrFileNotFound)
 	}
 	if err != nil {
@@ -136,56 +134,24 @@ func (g *Reader) ListFiles(ctx context.Context, repo forge.Repository, ref, dir 
 	if err != nil {
 		return nil, err
 	}
-	endpoint := g.endpoint(repo, "tree")
-	parameters := url.Values{
-		"ref": {sha}, "recursive": {"true"}, "pagination": {"keyset"}, "per_page": {"100"},
-	}
-	if dir != "" {
-		parameters.Set("path", dir)
-	}
 	var files []string
-	seenCursors := make(map[string]struct{})
-	for {
-		endpoint.RawQuery = parameters.Encode()
-		var entries []struct {
-			Type string `json:"type"`
-			Path string `json:"path"`
-		}
-		headers, err := g.readJSON(ctx, operation, endpoint, &entries)
-		var status *statusError
-		if dir != "" && len(seenCursors) == 0 && errors.As(err, &status) && status.code == http.StatusNotFound {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			if entry.Type == "blob" {
-				files = append(files, entry.Path)
-			}
-		}
-
-		cursor, err := nextCursor(headers)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", operation, err)
-		}
-		if cursor == "" {
-			slices.Sort(files)
-			return files, nil
-		}
-		if _, repeated := seenCursors[cursor]; repeated {
-			return nil, fmt.Errorf("%s: repeated page token", operation)
-		}
-		seenCursors[cursor] = struct{}{}
-		parameters.Set("page_token", cursor)
+	_, err = g.walkTree(ctx, operation, repo, sha, dir, 0, func(entry treeEntry) {
+		files = append(files, entry.Path)
+	})
+	if dir != "" && isNotFound(err) {
+		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(files)
+	return files, nil
 }
 
 func (g *Reader) resolve(ctx context.Context, repo forge.Repository, ref string) (string, error) {
 	const operation = forge.OpListFiles
 	commit, err := g.readCommit(ctx, operation, repo.String(), ref)
-	var status *statusError
-	if remote.IsCommitSHA(ref) && errors.As(err, &status) && status.code == http.StatusNotFound {
+	if remote.IsCommitSHA(ref) && isNotFound(err) {
 		return "", fmt.Errorf("%s: %w", operation, forge.ErrFileNotFound)
 	}
 	return commit.ID, err
@@ -292,6 +258,12 @@ func (g *Reader) endpoint(repo forge.Repository, segments ...string) *url.URL {
 	return g.projectEndpoint(repo.String(), segments...)
 }
 
+func (g *Reader) fileEndpoint(repo forge.Repository, ref, path string, segments ...string) *url.URL {
+	endpoint := g.endpoint(repo, append([]string{"files", url.PathEscape(path)}, segments...)...)
+	endpoint.RawQuery = url.Values{"ref": {ref}}.Encode()
+	return endpoint
+}
+
 func (g *Reader) projectEndpoint(project string, segments ...string) *url.URL {
 	path := []string{"projects", url.PathEscape(project), "repository"}
 	return withEscapedPath(g.api, append(path, segments...)...)
@@ -305,17 +277,19 @@ func withEscapedPath(base *url.URL, segments ...string) *url.URL {
 	return &target
 }
 
-type statusError struct {
-	operation string
-	code      int
+// StatusError is an unexpected answer of the GitLab API. An authentication or
+// permission refusal is a [forge.AuthError] instead.
+type StatusError struct {
+	Op     string
+	Status int
 }
 
-func (e *statusError) Error() string {
-	return fmt.Sprintf("%s: GitLab returned HTTP %d", e.operation, e.code)
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%s: GitLab returned HTTP %d", e.Op, e.Status)
 }
 
-func (g *Reader) get(ctx context.Context, operation string, endpoint *url.URL) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+func (g *Reader) do(ctx context.Context, operation, method string, endpoint *url.URL) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: build request: %w", operation, err)
 	}
@@ -331,12 +305,12 @@ func (g *Reader) get(ctx context.Context, operation string, endpoint *url.URL) (
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, &forge.AuthError{Op: operation, Status: response.StatusCode}
 	default:
-		return nil, &statusError{operation: operation, code: response.StatusCode}
+		return nil, &StatusError{Op: operation, Status: response.StatusCode}
 	}
 }
 
 func (g *Reader) readJSON(ctx context.Context, operation string, endpoint *url.URL, result any) (http.Header, error) {
-	response, err := g.get(ctx, operation, endpoint)
+	response, err := g.do(ctx, operation, http.MethodGet, endpoint)
 	if err != nil {
 		return nil, err
 	}
