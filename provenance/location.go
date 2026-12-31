@@ -105,7 +105,7 @@ func ParseRepositoryURL(raw string) (Repository, error) {
 		// The host is not the host of the URL without its userinfo, so it can
 		// be a part of the userinfo: a password with an unescaped "/", "?" or
 		// "#" ends the parser's host early.
-		return Repository{}, fmt.Errorf("%w: %q", ErrNotGitHub, safe)
+		return Repository{}, fmt.Errorf("%w: %q: host not quoted, the text before the last \"@\" can be userinfo", ErrNotGitHub, safe)
 	}
 	repoPath = strings.TrimSuffix(strings.Trim(repoPath, "/"), ".git")
 	owner, name, ok := strings.Cut(repoPath, "/")

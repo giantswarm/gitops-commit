@@ -2,6 +2,7 @@ package provenance
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -87,6 +88,21 @@ func TestParseRepositoryURL(t *testing.T) {
 	} {
 		if _, err := ParseRepositoryURL(raw); !errors.Is(err, ErrNotGitHub) {
 			t.Errorf("ParseRepositoryURL(%q) error = %v, want ErrNotGitHub", raw, err)
+		}
+	}
+}
+
+// An "@" after the host reads the same as one that ends a userinfo: the error
+// leaves the host out and says why.
+func TestNotGitHubErrorSaysWhyTheHostIsLeftOut(t *testing.T) {
+	const why = `: host not quoted, the text before the last "@" can be userinfo`
+	for _, tc := range []struct{ raw, quoted string }{
+		{"https://git.example.com/mirror@github.com/example-org/example-config.git", "https://github.com/example-org/example-config.git"},
+		{"https://user@git.example.com/team/conf@v2.git", "https://v2.git"},
+	} {
+		_, err := ParseRepositoryURL(tc.raw)
+		if want := fmt.Sprintf("%v: %q%s", ErrNotGitHub, tc.quoted, why); !errors.Is(err, ErrNotGitHub) || err.Error() != want {
+			t.Errorf("ParseRepositoryURL(%q) error = %v, want %s", tc.raw, err, want)
 		}
 	}
 }
